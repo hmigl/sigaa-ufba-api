@@ -153,6 +153,7 @@ class PoolSigaa:
         s = self._fabrica()
         s.compartilhado = self.compartilhado
         s.user_agent = self.principal.user_agent  # o SIGAA vê o mesmo cliente em todas as sessões do aluno
+        s.ao_responder = self.principal.ao_responder
         try:
             usuario, senha = await self._credenciais()  # type: ignore[misc]
             await s.login(usuario, senha)
