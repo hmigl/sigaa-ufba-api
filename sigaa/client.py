@@ -507,6 +507,7 @@ class SigaaClient:
         compartilhado: Compartilhado | None = None,
         limite: Carga | asyncio.Semaphore | None = None,
         reusar_views: int = 0,
+        user_agent: str | None = None,
     ) -> None:
         """``min_interval``: intervalo mínimo entre o INÍCIO de duas requisições desta sessão (≤ 1/min_interval
         req/s). ``folga``: pausa mínima entre o FIM de uma requisição e o início da próxima. Com o SIGAA
@@ -517,11 +518,12 @@ class SigaaClient:
         ``compartilhado``: memo/dados do aluno divididos entre as sessões do pool.
         ``limite``: teto GLOBAL de requisições simultâneas ao SIGAA (``Carga``; protege o SIGAA).
         ``reusar_views``: quantas navegações uma página GET (portal, turmas.jsf) pode ser reaproveitada
-        (o ViewState dela continua válido no servidor) antes de ser baixada de novo; 0 = nunca reaproveita."""
+        (o ViewState dela continua válido no servidor) antes de ser baixada de novo; 0 = nunca reaproveita.
+        ``user_agent``: cabeçalho User-Agent de todas as requisições (inclusive o login); None = ``USER_AGENT``."""
         self.base_url = (base_url or os.getenv("SIGAA_URL") or BASE_URL).rstrip("/")
         self._http = httpx.AsyncClient(
             base_url=self.base_url,
-            headers={"User-Agent": USER_AGENT, "Accept-Language": "pt-BR,pt;q=0.9"},
+            headers={"User-Agent": user_agent or USER_AGENT, "Accept-Language": "pt-BR,pt;q=0.9"},
             timeout=timeout,
             follow_redirects=True,
             cookies=cookies,
@@ -598,6 +600,14 @@ class SigaaClient:
 
     async def close(self) -> None:
         await self._http.aclose()
+
+    @property
+    def user_agent(self) -> str:
+        return self._http.headers["User-Agent"]
+
+    @user_agent.setter
+    def user_agent(self, valor: str) -> None:
+        self._http.headers["User-Agent"] = valor
 
     def cookies(self) -> dict[str, str]:
         return {c.name: c.value for c in self._http.cookies.jar}
