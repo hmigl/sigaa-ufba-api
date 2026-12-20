@@ -508,6 +508,7 @@ class SigaaClient:
         limite: Carga | asyncio.Semaphore | None = None,
         reusar_views: int = 0,
         user_agent: str | None = None,
+        ao_responder: Callable[[Page], None] | None = None,
     ) -> None:
         """``min_interval``: intervalo mínimo entre o INÍCIO de duas requisições desta sessão (≤ 1/min_interval
         req/s). ``folga``: pausa mínima entre o FIM de uma requisição e o início da próxima. Com o SIGAA
@@ -519,7 +520,10 @@ class SigaaClient:
         ``limite``: teto GLOBAL de requisições simultâneas ao SIGAA (``Carga``; protege o SIGAA).
         ``reusar_views``: quantas navegações uma página GET (portal, turmas.jsf) pode ser reaproveitada
         (o ViewState dela continua válido no servidor) antes de ser baixada de novo; 0 = nunca reaproveita.
-        ``user_agent``: cabeçalho User-Agent de todas as requisições (inclusive o login); None = ``USER_AGENT``."""
+        ``user_agent``: cabeçalho User-Agent de todas as requisições (inclusive o login); None = ``USER_AGENT``.
+        ``ao_responder``: chamado com cada ``Page`` recebida (inclusive no login), em ordem e ANTES da
+        verificação — vê também a página que vira exceção. Respostas 5xx e falhas de rede não geram Page.
+        Um erro dentro dele é registrado no log e não afeta a requisição."""
         self.base_url = (base_url or os.getenv("SIGAA_URL") or BASE_URL).rstrip("/")
         self._http = httpx.AsyncClient(
             base_url=self.base_url,
@@ -543,6 +547,7 @@ class SigaaClient:
         self.compartilhado = compartilhado or Compartilhado()
         self.pool: PoolSigaa | None = None
         self.reusar_views = reusar_views
+        self.ao_responder = ao_responder
         self.navegacoes = 0  # requisições feitas nesta sessão (cada uma pode criar uma view no servidor)
         self.requisicoes = 0
         self._paginas: dict[str, tuple[int, float, Page]] = {}
@@ -656,6 +661,11 @@ class SigaaClient:
             encoding=r.encoding or "iso-8859-1",
             headers={k.lower(): v for k, v in r.headers.items()},
         )
+        if self.ao_responder is not None:
+            try:
+                self.ao_responder(page)
+            except Exception:  # noqa: BLE001 - o gancho é de quem chama; um bug nele não derruba a navegação
+                log.exception("ao_responder falhou em %s", page.url)
         if verificar:
             self._verificar(page)
         return page
