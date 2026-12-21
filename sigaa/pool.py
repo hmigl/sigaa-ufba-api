@@ -90,7 +90,7 @@ class PoolSigaa:
         self.pressao_max = pressao_max
         self.sessoes: list[SigaaClient] = []
         self._criando = 0
-        self._falhou_em = 0.0
+        self._falhou_em = float("-inf")  # nunca falhou (0.0 valeria "falhou no boot" se o uptime for baixo)
         self._mudou = asyncio.Event()
         self._fechado = False
         self._tarefas: set[asyncio.Task] = set()

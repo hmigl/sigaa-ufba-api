@@ -236,7 +236,7 @@ class _StatusSigaa:
     chamadas simultâneas que cheguem."""
 
     def __init__(self) -> None:
-        self._ts = 0.0
+        self._ts = float("-inf")  # nunca sondou (0.0 valeria "sondou no boot" se o uptime for baixo)
         self._val: tuple[bool, int | None] = (False, None)
         self._lock = asyncio.Lock()
 

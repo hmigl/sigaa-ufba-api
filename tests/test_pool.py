@@ -532,3 +532,18 @@ def test_prioridade_baixa_espera_a_sessao_que_esta_abrindo():
         await p.fechar()
 
     run(main())
+
+
+def test_pool_cresce_logo_apos_o_boot_da_maquina(monkeypatch):
+    # time.monotonic() é o uptime no Linux: num runner/container recém-subido ele é menor que a espera
+    # pós-falha, e "nunca falhou" (0.0) parecia "acabou de falhar" — o pool não crescia.
+    real, t0 = time.monotonic, time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: real() - t0 + 5.0)  # uptime de 5 s, mas o relógio anda (o event loop usa ele)
+
+    async def main():
+        p = _pool(maximo=4)
+        await p.aquecer(4)
+        assert p.tamanho == 4
+        await p.fechar()
+
+    run(main())

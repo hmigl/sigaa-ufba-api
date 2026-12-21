@@ -51,3 +51,20 @@ async def test_status_singleflight_sob_concorrencia(monkeypatch):
     resultados = await asyncio.gather(*[st.ler() for _ in range(20)])
     assert all(r == (True, 10) for r in resultados)
     assert chamadas["n"] == 1, f"{chamadas['n']} sondagens simultâneas (singleflight deveria deixar 1)"
+
+
+@pytest.mark.asyncio
+async def test_status_sonda_mesmo_com_a_maquina_recem_ligada(monkeypatch):
+    # time.monotonic() é o uptime no Linux: num runner/container recém-subido ele é menor que
+    # STATUS_CACHE_S, e o "nunca sondou" (ts=0) parecia cache fresco — devolvia (False, None) sem sondar.
+    import time
+
+    real, t0 = time.monotonic, time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: real() - t0 + 5.0)  # uptime de 5 s, mas o relógio anda (o event loop usa ele)
+
+    async def sondagem():
+        return True, 7
+
+    monkeypatch.setattr(main, "_sondar_sigaa", sondagem)
+    monkeypatch.setattr(main.config, "STATUS_CACHE_S", 60)
+    assert await main._StatusSigaa().ler() == (True, 7)
