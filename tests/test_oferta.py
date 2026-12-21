@@ -445,3 +445,58 @@ def test_rotas_novas_no_openapi_e_exigem_login():
     assert TestClient(app).get("/v1/consultas/turmas/historico", params={"componente": "MATC73"}).status_code == 401
     caminhos = app.openapi()["paths"]
     assert {"/v1/consultas/turmas/historico", "/v1/consultas/turmas/historico/lote", "/v1/planejamento/previsao-oferta"} <= set(caminhos)
+
+
+# ------------------------------------------------------------------ oferta extra (sem reserva pro curso)
+def _grade_com_optativa():
+    g = _grade()
+    g.optativas = [_g("ZZZO01", "OPTATIVA FICTÍCIA", cid=7, natureza="OPTATIVO", sem=None)]
+    return g
+
+
+def _extra(tid=9001, cod="ZZZO01", horario="46N12"):
+    t = _t(2026, 2, cod=cod, turma="01", tid=tid)
+    return t.model_copy(update={"horario_codigo": horario, "horarios": P.decodificar_horario(horario)})
+
+
+def test_planejamento_oferta_extra_vira_candidata_sem_reserva_e_sugerir_escolhe(planejador, monkeypatch):
+    async def grade(c):
+        return _grade_com_optativa()
+
+    monkeypatch.setattr(PL, "grade_curricular", grade)
+    plano = asyncio.run(PL.planejamento(planejador, oferta_extra=[_extra()]))
+    cand = {x.codigo: x for x in plano.candidatos}
+    assert cand["ZZZO01"].natureza == "OPTATIVO"
+    assert [(t.turma_id, t.com_reserva) for t in cand["ZZZO01"].turmas] == [(9001, False)]
+    assert all(t.com_reserva for t in cand["ZZZA10"].turmas)
+    assert plano.total_ofertados_para_o_curso == 3  # só conta o que veio com reserva
+    s = PL.sugerir(plano, _grade_com_optativa())
+    assert "ZZZO01" in [i.codigo for i in s.itens]
+
+
+def test_planejamento_oferta_extra_dedupe_por_id_da_turma(planejador):
+    # a turma 202620+1 já vem da oferta do curso (ZZZA10 → id 2026*100+2*10+1)
+    repetida = _extra(tid=2026 * 100 + 2 * 10 + 1, cod="ZZZA10", horario="35N12")
+    plano = asyncio.run(PL.planejamento(planejador, oferta_extra=[repetida, repetida]))
+    turmas = {x.codigo: x.turmas for x in plano.candidatos}["ZZZA10"]
+    assert len(turmas) == 1 and turmas[0].com_reserva is True  # a do curso vence
+
+
+def test_planejamento_sem_oferta_extra_nao_muda(planejador):
+    a = asyncio.run(PL.planejamento(planejador))
+    b = asyncio.run(PL.planejamento(planejador, oferta_extra=None))
+    c = asyncio.run(PL.planejamento(planejador, oferta_extra=[]))
+    assert a == b == c and all(t.com_reserva for x in a.candidatos for t in x.turmas)
+
+
+def test_oferta_da_unidade_filtra_por_codigos(monkeypatch):
+    chamadas = []
+
+    async def buscar(c, **kw):
+        chamadas.append(kw)
+        return [_extra(1, "ZZZO01"), _extra(2, "ZZZO02"), _extra(3, "ZZZO03")]
+
+    monkeypatch.setattr(PL.consultas, "buscar_turmas", buscar)
+    r = asyncio.run(PL.oferta_da_unidade(FakePlanejador(), 123, ["zzzo01", "ZZZO03"], 2026, 2))
+    assert [t.id for t in r] == [1, 3]
+    assert chamadas == [{"ano": 2026, "periodo": 2, "unidade": 123}]

@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import defaultdict
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from ..client import SigaaClient
@@ -352,6 +353,20 @@ async def oferta_do_curso(c: SigaaClient, ano: int | None = None, periodo: int |
     return await c.memo(f"oferta:{cid}:{ano}:{periodo}", TTL_OFERTA, lambda: consultas.buscar_turmas(c, ano=ano, periodo=periodo, curso=cid))
 
 
+async def oferta_da_unidade(
+    c: SigaaClient, unidade: int, codigos: Iterable[str], ano: int | None = None, periodo: int | None = None
+) -> list[TurmaOferta]:
+    """Turmas de uma unidade (departamento) restritas a um conjunto de códigos de componente.
+
+    Uma consulta por unidade (não por código): serve pra montar ``oferta_extra`` de ``planejamento()``
+    com optativas oferecidas sem reserva pro curso do aluno."""
+    alvo = {x.strip().upper() for x in codigos}
+    turmas = await c.memo(
+        f"oferta_unidade:{unidade}:{ano}:{periodo}", TTL_OFERTA, lambda: consultas.buscar_turmas(c, ano=ano, periodo=periodo, unidade=unidade)
+    )
+    return [t for t in turmas if (t.componente_codigo or "").upper() in alvo]
+
+
 async def _requisitos(c: SigaaClient, comp_id: int | None) -> tuple[str | None, str | None, str | None]:
     """(pré-requisitos, co-requisitos, tipo) do componente — o painel vem do L2 compartilhado."""
     if not comp_id:
@@ -376,7 +391,7 @@ def _fluxo_requisitos(comp_id: int | None):
     return f
 
 
-def _turma_candidata(t: TurmaOferta) -> TurmaCandidata:
+def _turma_candidata(t: TurmaOferta, com_reserva: bool = True) -> TurmaCandidata:
     livres = (t.capacidade - t.matriculados) if (t.capacidade is not None and t.matriculados is not None) else None
     return TurmaCandidata(
         turma_id=t.id,
@@ -389,6 +404,7 @@ def _turma_candidata(t: TurmaOferta) -> TurmaCandidata:
         matriculados=t.matriculados,
         vagas_livres=livres,
         situacao=t.situacao,
+        com_reserva=com_reserva,
     )
 
 
@@ -398,7 +414,10 @@ async def planejamento(
     periodo: int | None = None,
     considerar_cursando_como_aprovado: bool = True,
     verificar_requisitos: bool = True,
+    oferta_extra: list[TurmaOferta] | None = None,
 ) -> PlanejamentoMatricula:
+    """``oferta_extra``: turmas oferecidas SEM reserva pro curso (ex.: optativas de outro departamento).
+    Entram como candidatas com ``com_reserva=False``; turma que já está na oferta do curso (mesmo id) não duplica."""
     h = await academico.historico(c)
     # grade (estrutura curricular) e oferta são navegações independentes: uma sessão do pool pra cada
     grade, oferta = await c.paralelo([grade_curricular, lambda s: oferta_do_curso(s, ano, periodo)])
@@ -414,6 +433,16 @@ async def planejamento(
     for t in oferta:
         if t.componente_codigo:
             por_codigo[t.componente_codigo].append(t)
+    cod_reservados = set(por_codigo)
+    vistos = {t.id for t in oferta if t.id is not None}
+    sem_reserva: set[int] = set()  # id() das TurmaOferta extras (nem toda turma tem id do SIGAA)
+    for t in oferta_extra or []:
+        if not t.componente_codigo or (t.id is not None and t.id in vistos):
+            continue
+        if t.id is not None:
+            vistos.add(t.id)
+        por_codigo[t.componente_codigo].append(t)
+        sem_reserva.add(id(t))
 
     # pré-requisitos de TODOS os pendentes da grade (pra calcular o que cada um destrava)
     pendentes = [x for x in na_grade.values() if x.status == StatusComponente.pendente]
@@ -480,7 +509,7 @@ async def planejamento(
                 faltando_minimo=minimo,
                 desbloqueia=sorted(desbloqueia.get(cod, [])),
                 reprovacoes_anteriores=g.reprovacoes if g else 0,
-                turmas=[_turma_candidata(t) for t in turmas],
+                turmas=[_turma_candidata(t, id(t) not in sem_reserva) for t in turmas],
             )
         )
     ordem = {"OBRIGATORIO": 0, "OPTATIVO": 1, "FORA_DA_ESTRUTURA": 2}
@@ -488,7 +517,7 @@ async def planejamento(
     def _atividade(cod: str) -> bool:
         return _norm(reqs.get(cod, (None, None, None))[2]).startswith("ATIVIDADE")
 
-    nao_ofertadas = [x.codigo for x in pendentes if x.natureza == "OBRIGATORIO" and x.codigo not in por_codigo]
+    nao_ofertadas = [x.codigo for x in pendentes if x.natureza == "OBRIGATORIO" and x.codigo not in cod_reservados]
     atividades = sorted(x for x in nao_ofertadas if _atividade(x))
     disciplinas = sorted(x for x in nao_ofertadas if not _atividade(x))
     if disciplinas:
@@ -507,7 +536,7 @@ async def planejamento(
         ch_maxima_periodo=grade.ch_maxima_periodo,
         ch_pendente=h.carga_horaria,
         candidatos=candidatos,
-        total_ofertados_para_o_curso=len(por_codigo),
+        total_ofertados_para_o_curso=len(cod_reservados),
         requisitos=sorted(requisitos.values(), key=lambda r: (r.semestre_ideal or 99, r.codigo)),
         avisos=avisos,
     )

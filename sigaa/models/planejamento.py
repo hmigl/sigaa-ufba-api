@@ -77,6 +77,9 @@ class TurmaCandidata(BaseModel):
     matriculados: int | None = None
     vagas_livres: int | None = Field(None, description="capacidade − matriculados (pode ser ≤ 0: turma lotada).")
     situacao: str | None = None
+    com_reserva: bool = Field(
+        True, description="False: turma oferecida SEM vaga reservada pro curso (veio de `oferta_extra`); a matrícula depende de anuência do departamento."
+    )
 
 
 class ComponenteCandidato(BaseModel):
