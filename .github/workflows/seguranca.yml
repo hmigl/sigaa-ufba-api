@@ -2,6 +2,7 @@ name: seguranca
 on:
   push:
   pull_request:
+  workflow_dispatch:
   schedule:
     - cron: "17 6 * * 1"  # toda segunda: CVE nova aparece sem ninguém mexer no código
 
