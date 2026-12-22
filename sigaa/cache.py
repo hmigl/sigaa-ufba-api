@@ -12,6 +12,8 @@ Backends (onde as entradas ficam):
   cifra leva a própria CHAVE dentro (copiar o valor de um aluno pra chave de outro não serve: é recusado); chave de
   aluno (``u:``) em texto claro no Redis é ignorada. Sem segredo, dado de aluno fica só na memória local.
 
+Quem CHAMA pode pedir dado novo e saber a idade do que recebeu: :func:`leitura`.
+
 A API guarda as respostas HTTP dela no mesmo backend (``api/cache_dados.py``).
 """
 
@@ -19,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import contextvars
 import functools
 import hashlib
 import inspect
@@ -28,7 +32,7 @@ import time
 import typing
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterator
 
 log = logging.getLogger("sigaa_api.cache")
 
@@ -335,6 +339,34 @@ class Cache:
         return {"ligado": self.ligado, **self.backend.info(), "contadores": dict(self.stats), "singleflight_juntados": self.sf.juntados}
 
 
+# ============================================================= quem está lendo
+@dataclass
+class Leitura:
+    """O que um bloco :func:`leitura` pediu ao cache compartilhado e o que recebeu dele."""
+
+    renovar_ate: float = 0.0
+    criado: float | None = None  # time.time() do dado MAIS ANTIGO recebido; None = nada compartilhado foi lido
+
+    def _anotar(self, criado: float) -> None:
+        self.criado = criado if self.criado is None else min(self.criado, criado)
+
+
+_leitura: contextvars.ContextVar[Leitura | None] = contextvars.ContextVar("sigaa_cache_leitura", default=None)
+
+
+@contextlib.contextmanager
+def leitura(renovar_ate: float = 0.0) -> Iterator[Leitura]:
+    """Os serviços ``@compartilhado`` chamados neste bloco — inclusive nas tarefas criadas nele — com TTL de até
+    ``renovar_ate`` segundos vão ao SIGAA mesmo com entrada fresca, e regravam o cache (``math.inf`` = todos;
+    0 = nenhum). Uma busca igual já em andamento conta como nova. O objeto devolvido diz a idade do que foi lido."""
+    lida = Leitura(renovar_ate)
+    tok = _leitura.set(lida)
+    try:
+        yield lida
+    finally:
+        _leitura.reset(tok)
+
+
 # ======================================================= declaração no serviço
 @dataclass(frozen=True)
 class Compartilhada:
@@ -398,18 +430,24 @@ def compartilhado(ttl: float, *, quando: Callable[[dict[str, Any]], bool] | None
                 return await fn(c, *args, **kwargs)
             partes = [f"{k}={_arg_chave(v)}" for k, v in argumentos.items()]
             chave = f"s:{rotulo}:" + hashlib.blake2b("|".join(partes).encode(), digest_size=12).hexdigest()
-            e = await cache.backend.obter(chave)
+            lida = _leitura.get()
+            renovar = lida is not None and ttl <= lida.renovar_ate
+            e = None if renovar else await cache.backend.obter(chave)
+
+            async def buscar() -> Entrada:
+                corpo = _adaptador(tipo).dump_json(await fn(c, *args, **kwargs))
+                nova = Entrada(corpo=corpo, criado=time.time(), ttl=ttl)
+                await cache.backend.gravar(chave, nova)
+                return nova
+
             if e is not None and e.fresca():
                 cache.stats["l2_hit"] += 1
-                return _adaptador(tipo).validate_json(e.corpo)
-
-            async def buscar():
-                corpo = _adaptador(tipo).dump_json(await fn(c, *args, **kwargs))
-                await cache.backend.gravar(chave, Entrada(corpo=corpo, criado=time.time(), ttl=ttl))
-                return corpo
-
-            cache.stats["l2_miss"] += 1
-            return _adaptador(tipo).validate_json(await cache.sf.fazer(chave, buscar))
+            else:
+                cache.stats["l2_miss"] += 1
+                e = await cache.sf.fazer(chave, buscar)
+            if lida is not None:
+                lida._anotar(e.criado)
+            return _adaptador(tipo).validate_json(e.corpo)
 
         wrapper.compartilhada = declaracao
         return wrapper

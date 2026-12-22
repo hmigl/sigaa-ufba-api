@@ -14,10 +14,12 @@ Comportamento:
 * vencido mas dentro do *stale-while-revalidate* → ``X-Cache: STALE``: responde na hora e
   atualiza em segundo plano;
 * ``?fresco=true``, ``Cache-Control: no-cache`` ou ``Pragma: no-cache`` → ``X-Cache: BYPASS``:
-  vai ao SIGAA e atualiza o cache (``no-store`` = nem grava);
+  vai ao SIGAA e atualiza o cache (``no-store`` = não grava a resposta). No cache de serviço (L2) a rota
+  compartilhada renova tudo o que lê; a do aluno, só o que muda rápido (:data:`RENOVAR_NO_ALUNO`);
 * *singleflight*: N pedidos iguais simultâneos = 1 navegação no SIGAA;
 * ``ETag`` + ``If-None-Match`` → 304; gzip quando o cliente aceita (comprimido UMA vez por entrada);
-  ``Age`` e ``X-Cache-Gerado-Em`` dizem a idade do dado;
+  ``Age`` e ``X-Cache-Gerado-Em`` dizem a idade do dado (na rota compartilhada, contada de quando ele saiu do
+  SIGAA, mesmo que tenha vindo do L2; na do aluno, de quando a resposta foi montada);
 * após ``POST /v1/auth/login``: PRÉ-AQUECIMENTO em segundo plano (portal, turmas, histórico,
   matrícula...), sempre cedendo a vez às requisições do próprio aluno;
 * ``DELETE /v1/auth/sessao`` apaga o cache do aluno.
@@ -30,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -39,6 +42,7 @@ from urllib.parse import parse_qsl, urlencode
 
 from fastapi import APIRouter
 
+from sigaa.cache import leitura
 from sigaa.pool import prioridade_baixa
 from sigaa.services import consultas, oferta
 
@@ -51,6 +55,9 @@ log = logging.getLogger("sigaa_api.cache")
 
 PUBLICO, COMPARTILHADO, ALUNO = "publico", "compartilhado", "aluno"
 M, H, D = 60.0, 3600.0, 86400.0
+#: ``?fresco=true`` numa rota do ALUNO renova no L2 só o que o serviço declarou com TTL até este (as vagas da oferta).
+#: Renovar também estrutura e pré-requisitos levaria o planejamento de ~3 s pra ~25 s sem mudar a resposta
+RENOVAR_NO_ALUNO = 10 * M
 MAX_ENTRADA = 8 * 1024 * 1024  # resposta maior que isso é servida, mas não guardada
 
 
@@ -326,7 +333,7 @@ class CacheHTTP:
                 passo[1].cancel()  # o aluno chegou: o aquecimento solta a sessão e tenta essa rota depois
                 cache.stats["preaquecimento_cedeu"] = cache.stats.get("preaquecimento_cedeu", 0) + 1
         try:
-            cap, e = await self._buscar(scope, receive, chave, pol, gravar=not no_store)
+            cap, e = await self._buscar(scope, receive, chave, pol, gravar=not no_store, forcar=forcar)
         finally:
             if uh:
                 if uh in self.ultimo_fim:
@@ -364,17 +371,22 @@ class CacheHTTP:
         await self.app(scope, receive, capturar)
         return Capturada(inicio.get("status", 500), list(inicio.get("headers", [])), b"".join(partes))
 
-    async def _buscar(self, scope, receive, chave: str, pol: Politica, *, gravar: bool = True, f: asyncio.Future | None = None) -> tuple[Capturada, Resposta | None]:
+    async def _buscar(self, scope, receive, chave: str, pol: Politica, *, gravar: bool = True, forcar: bool = False,
+                      f: asyncio.Future | None = None) -> tuple[Capturada, Resposta | None]:
         """Roda a rota de verdade (o SIGAA) como LÍDER do singleflight e grava se der 200."""
         f = f or cache.sf.iniciar(chave)
         e = None
         inicio = time.time()
+        compartilhada = pol.escopo == COMPARTILHADO
         try:
-            cap = await self._executar(scope, receive)
+            with leitura(0.0 if not forcar else math.inf if compartilhada else RENOVAR_NO_ALUNO) as lida:
+                cap = await self._executar(scope, receive)
             hs = [(k.decode("latin-1").lower(), v.decode("latin-1")) for k, v in cap.headers]
             if cap.status == 200 and len(cap.corpo) <= MAX_ENTRADA and not any(k == "set-cookie" for k, _ in hs):
+                # a resposta do aluno mistura dados de TTLs diferentes: herdar o mais antigo a deixaria sempre vencida
+                criado = lida.criado if compartilhada and lida.criado is not None else time.time()
                 e = Resposta(
-                    corpo=cap.corpo, criado=time.time(), ttl=pol.ttl, swr=pol.swr,
+                    corpo=cap.corpo, criado=criado, ttl=pol.ttl, swr=pol.swr,
                     headers=[(k, v) for k, v in hs if k in _GUARDAR], sensivel=pol.escopo == ALUNO,
                 )
                 # comprime JÁ (uma vez só, antes de gravar: o tamanho na memória fica certo)

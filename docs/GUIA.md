@@ -231,6 +231,7 @@ Medido com a bancada do projeto (`bench/`): um **SIGAA simulado** com a mesma la
 Detalhes e todas as variáveis: [`docs/cache.md`](cache.md), [`docs/perf/sessoes.md`](perf/sessoes.md),
 [`docs/servidor.md`](servidor.md), [`docs/bench.md`](bench.md).
 `?fresco=true` (ou `Cache-Control: no-cache`) força dado novo; o header `X-Cache` diz se veio do cache.
+No planejamento ele renova as vagas, mas não estrutura e pré-requisitos ([detalhes](cache.md#forçar-dado-fresco)).
 
 ## 🐍 Como biblioteca
 

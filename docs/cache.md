@@ -67,9 +67,9 @@ fica guardado.
 
 | cabeçalho | |
 |---|---|
-| `X-Cache` | `HIT` (do cache, fresco), `STALE` (do cache, vencido, atualizando em 2º plano), `MISS` (foi ao SIGAA), `BYPASS` (forçou fresco) |
-| `Age` | idade do dado em segundos |
-| `X-Cache-Gerado-Em` | quando o dado veio do SIGAA (ISO 8601, UTC) |
+| `X-Cache` | `HIT` (do cache, fresco), `STALE` (do cache, vencido, atualizando em 2º plano), `MISS` (não estava no L1: a rota rodou, e pode ter usado o L2), `BYPASS` (forçou fresco) |
+| `Age` | idade do dado em segundos (ver [Idade do dado](#idade-do-dado)) |
+| `X-Cache-Gerado-Em` | o instante de onde o `Age` conta (ISO 8601, UTC) |
 | `ETag` | hash do corpo; `If-None-Match` igual → **304** sem corpo |
 | `Cache-Control` | `private` (ou `public`), `max-age=<o que falta do TTL>, stale-while-revalidate=<s>` |
 | `Vary` | `Authorization, Accept-Encoding` |
@@ -82,9 +82,31 @@ O corpo JSON não muda: nenhum `response_model` foi alterado.
 ### Forçar dado fresco
 * `?fresco=true` (ou `?fresco`), `Cache-Control: no-cache`, `Cache-Control: max-age=0` ou `Pragma: no-cache`
   → vai ao SIGAA e **atualiza** o cache (`X-Cache: BYPASS`);
-* `Cache-Control: no-store` → vai ao SIGAA e **não** grava;
+* `Cache-Control: no-store` → vai ao SIGAA e **não** grava a resposta no L1 (o dado público renovado ainda vai pro L2);
 * `DELETE /v1/cache/meu` → apaga todo o cache do aluno logado;
 * `DELETE /v1/auth/sessao` (logout) também apaga o cache do aluno.
+
+O que acontece no L2 depende da rota:
+
+| rota | o que `?fresco=true` renova no L2 |
+|---|---|
+| compartilhada (`/v1/consultas/*`, `/v1/calendario?ano&periodo`) | tudo o que ela lê |
+| do aluno (`/v1/planejamento/*`, `/v1/grade-curricular`...) | só o que o serviço declarou com TTL de até 10 min (`RENOVAR_NO_ALUNO`): a oferta, com as vagas |
+
+Por isso o planejamento forçado traz vagas novas, mas estrutura, pré-requisitos e histórico de oferta podem continuar
+vindo do L2 (até 24 h). Renovar tudo levaria a rota de ~3 s pra ~25 s. Pra renovar um deles, force a consulta
+dele (ex.: `/v1/consultas/componentes/{id}?fresco=true`): o planejamento passa a usar o valor novo.
+
+O teto `SIGAA_API_MAX_FRESCO_POR_MIN` vale pras duas camadas: passou dele, o pedido é normal e lê o L1 e o L2.
+
+O histórico, a declaração e a lista de turmas do aluno têm ainda um cache curto na SESSÃO (`SigaaClient.memo`, 5 a
+10 min; a estrutura dele, 6 h), que `?fresco=true` não renova.
+
+### Idade do dado
+* **Rota compartilhada**: `Age` conta de quando o dado saiu do SIGAA, mesmo que a resposta tenha sido montada com uma
+  entrada do L2. Com várias entradas (histórico em lote), vale a mais antiga. O TTL do L1 também conta daí, então as duas
+  camadas não somam.
+* **Rota do aluno**: `Age` conta de quando a resposta foi montada. As partes vindas do L2 podem ser mais velhas.
 
 `GET /v1/cache/estatisticas` mostra os contadores (`hit`, `miss`, `stale`, `bypass`, `juntou`,
 `revalidou`, `preaquecido`, `preaquecimento_cedeu`, `l2_hit`, `l2_miss`), a `taxa_acerto` e o uso de
@@ -199,6 +221,7 @@ bancada (≈450 ms por tela, PDF ≈3,5 s). "REAL" = SIGAA da UFBA, só leve: 1 
 No REAL, 25 s depois do login, as 6 primeiras rotas responderam todas HIT, em 10–20 ms (conexão nova a cada chamada).
 
 ### Rota composta com o cache compartilhado (L2), REAL
+(Medido antes de o `?fresco=true` renovar também a oferta; hoje ele faz essa consulta a mais.)
 `/v1/planejamento/matricula?fresco=true` numa sessão NOVA (o L1 é ignorado, e o histórico da sessão é novo, como um
 colega do curso pedindo): **24,7 s → 3,3 s**. A oferta do curso, os pré-requisitos dos ~30 componentes e a estrutura vieram do L2;
 só o histórico do próprio aluno foi buscado.
@@ -230,5 +253,5 @@ Reproduzir: `bench/cache_real.py` (REAL, leve), `bench/cache_preaquecer.py` (SIM
   sessão própria. Hoje o parse do PDF do histórico (~0,3 s de CPU) roda no event loop. Com 50 logins
   simultâneos, os 50 pré-aquecimentos travam o loop por segundos: o p95 dos HITs vai a 2 s. A correção (parse em
   thread) é da frente "cpu". Até lá, `SIGAA_API_PREAQUECER=false` pra rajadas de login.
-* O dado pode ficar desatualizado por até TTL + SWR (ex.: nota lançada agora aparece em até 10 min, ou na hora com `?fresco=true`).
+* O dado pode ficar desatualizado por até TTL + SWR (ex.: nota lançada agora aparece em até 10 min, ou na hora com `?fresco=true`; exceções em [Forçar dado fresco](#forçar-dado-fresco)).
 * Tokens são por processo: o cache por aluno no Redis só serve entre workers quando as sessões também forem compartilhadas.
