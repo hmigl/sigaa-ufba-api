@@ -1,6 +1,6 @@
 """sigaa — cliente Python (não oficial, somente leitura) do SIGAA da UFBA."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from .cache import Cache  # noqa: E402,F401
 from .client import Page, SigaaClient  # noqa: E402,F401
