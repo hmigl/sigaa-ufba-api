@@ -32,6 +32,7 @@ from bs4 import BeautifulSoup
 if TYPE_CHECKING:
     from .pool import PoolSigaa
 
+from .credencial import Credencial, LoginCallback
 from .errors import (
     AcessoNegado,
     CredenciaisInvalidas,
@@ -311,7 +312,6 @@ def corpo_form(data: dict[str, Any]) -> bytes:
     return urlencode(itens, encoding="iso-8859-1", errors="xmlcharrefreplace").encode("ascii")
 
 
-LoginCallback = Callable[[], Awaitable[tuple[str, str]]]
 T = TypeVar("T")
 Fluxo = Callable[["SigaaClient"], Awaitable[T]]
 
@@ -501,7 +501,7 @@ class SigaaClient:
         timeout: float = 40.0,
         min_interval: float = 0.3,
         folga: float = 0.15,
-        credenciais: LoginCallback | None = None,
+        credenciais: LoginCallback | Credencial | None = None,
         cookies: dict[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         http2: bool = False,
@@ -516,6 +516,8 @@ class SigaaClient:
         req/s). ``folga``: pausa mínima entre o FIM de uma requisição e o início da próxima. Com o SIGAA
         respondendo em ~0,45 s, quem manda é a folga — a espera por viagem cai de 0,25 s (o antigo
         min_interval contado do fim) pra 0,15 s, sem nunca disparar colado na resposta anterior.
+        ``credenciais``: de onde sai (usuário, senha) quando a sessão cai e precisa relogar: uma função async ou
+        uma ``Credencial`` já criada (pra quem chama poder esquecê-la); None = sem relogin.
         ``transport``: transporte httpx de outro dono (testes); sem ele cada sessão cria o seu (``transporte()``,
         ``conexoes`` conexões keep-alive, contexto SSL compartilhado).
         ``compartilhado``: memo/dados do aluno divididos entre as sessões do pool.
@@ -536,7 +538,7 @@ class SigaaClient:
             transport=_Transporte(transport) if transport is not None else transporte(http2=http2, max_conexoes=conexoes),
         )
         self.lock = asyncio.Lock()
-        self._credenciais = credenciais
+        self.credencial = credenciais if isinstance(credenciais, Credencial) else Credencial(credenciais)
         self._min_interval = min_interval
         self._folga = folga
         self._ultimo_inicio = 0.0
@@ -687,17 +689,14 @@ class SigaaClient:
 
     # ------------------------------------------------------------ primitivas
     async def get(self, path: str, **kw) -> Page:
-        return await self._com_relogin(lambda: self._req("GET", path, **kw))
+        return await self._req("GET", path, **kw)
 
     async def post(self, path: str, data: dict[str, Any], **kw) -> Page:
         # O SIGAA decodifica o corpo do POST como ISO-8859-1; o httpx mandaria UTF-8 e
         # qualquer busca com acento ("JOSÉ", "computação") voltaria vazia.
         corpo = kw.pop("content", None) or corpo_form(data)  # aceita corpo já pronto (compatibilidade)
         headers = {"Content-Type": FORM_LATIN1, **kw.pop("headers", {})}
-        return await self._com_relogin(lambda: self._req("POST", path, content=corpo, headers=headers, **kw))
-
-    async def _com_relogin(self, fn: Callable[[], Awaitable[Page]]) -> Page:
-        return await fn()
+        return await self._req("POST", path, content=corpo, headers=headers, **kw)
 
     async def executar(self, fluxo: Fluxo[T]) -> T:
         """Roda um fluxo de navegação com a sessão travada; se a sessão do SIGAA tiver caído
@@ -712,11 +711,11 @@ class SigaaClient:
             return await self._rodar(fluxo)
 
     async def _rodar(self, fluxo: Fluxo[T]) -> T:
-        """O fluxo nesta sessão (já travada por quem chama), com o relogin automático."""
+        """O fluxo nesta sessão (já travada por quem chama), com o relogin automático. O pool também roda por aqui."""
         try:
             return await fluxo(self)
         except SessaoExpirada:
-            if not self._credenciais:
+            if not self.credencial.disponivel:
                 raise
             await self.relogar()
             return await fluxo(self)
@@ -729,10 +728,14 @@ class SigaaClient:
                 guardado[2]._soup = None
 
     async def relogar(self) -> Page:
-        if not self._credenciais:
-            raise SessaoExpirada("Sessão expirada e sem credenciais guardadas.")
-        usuario, senha = await self._credenciais()
-        return await self.login(usuario, senha)
+        """Loga com a credencial guardada. Se o SIGAA a recusar, ela é esquecida (pra todas as sessões do aluno):
+        repetir o login com a mesma senha só somaria tentativas erradas na conta dele."""
+        usuario, senha = await self.credencial.obter()
+        try:
+            return await self.login(usuario, senha)
+        except CredenciaisInvalidas:
+            self.credencial.esquecer()
+            raise
 
     async def paralelo(self, fluxos: Sequence[Fluxo[T]], *, max_sessoes: int | None = None) -> list[T]:
         """Roda vários fluxos INDEPENDENTES e devolve os resultados na mesma ordem.

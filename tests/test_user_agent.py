@@ -55,8 +55,8 @@ def test_sessoes_novas_do_pool_herdam_o_user_agent_da_principal():
         return "aluno", "senha"
 
     async def main():
-        principal = _cliente(vistos, user_agent="meu-app/1.0")
-        pool = PoolSigaa(principal, lambda: _cliente(vistos), maximo=2, credenciais=cred)
+        principal = _cliente(vistos, user_agent="meu-app/1.0", credenciais=cred)
+        pool = PoolSigaa(principal, lambda: _cliente(vistos), maximo=2)
         await pool._nova_sessao()  # noqa: SLF001 - abre a sessão extra sem depender da heurística do paralelo
         await principal.close()
 

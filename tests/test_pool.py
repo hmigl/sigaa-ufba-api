@@ -37,7 +37,7 @@ async def _cred():
 
 
 def _pool(maximo=4, cred=_cred, **kw) -> PoolSigaa:
-    return PoolSigaa(Falso(), Falso, maximo=maximo, credenciais=cred, **kw)
+    return PoolSigaa(Falso(credenciais=cred), Falso, maximo=maximo, **kw)
 
 
 def run(coro):
@@ -169,9 +169,7 @@ def test_sessao_extra_que_cai_sem_credenciais_sai_do_pool_e_o_fluxo_vai_pra_outr
     async def main():
         p = _pool(maximo=3)
         await p.aquecer(3)
-        p._credenciais = None  # (lembrar=false depois do aquecimento)
-        for s in p.sessoes:
-            s._credenciais = None
+        p.credencial.esquecer()  # (lembrar=false depois do aquecimento)
         morta = p.sessoes[1]
 
         async def f(s, i):
@@ -431,7 +429,7 @@ def test_pool_nao_cresce_com_o_sigaa_sob_pressao():
 
     async def main():
         carga = Carga(10)
-        p = PoolSigaa(Falso(limite=carga), Falso, maximo=4, credenciais=_cred, tarefas_por_sessao=1, carga=carga)
+        p = PoolSigaa(Falso(limite=carga, credenciais=_cred), Falso, maximo=4, tarefas_por_sessao=1, carga=carga)
         carga.em_voo = 6  # 60% do teto em voo (outros alunos)
         assert p.crescer(3) == 0
         r = await p.principal.executar(lambda s: s.paralelo([lambda s, i=i: asyncio.sleep(0.01, i) for i in range(4)]))

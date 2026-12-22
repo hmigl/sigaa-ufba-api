@@ -13,7 +13,8 @@ Então N sessões = N navegações ao mesmo tempo:
   pega a primeira que ficar livre OU a nova, o que vier antes;
 * as sessões dividem o mesmo ``Compartilhado`` (memo com singleflight + dados estáveis), então o
   histórico emitido numa serve pra todas;
-* relogin por sessão: se UMA sessão cai, só ela é relogada (com credenciais) ou descartada (sem).
+* relogin por sessão: se UMA sessão cai, só ela é relogada (com credenciais) ou descartada (sem);
+* a credencial é a da sessão principal (``principal.credencial``), a MESMA em todas: esquecida, ninguém reloga.
 
 Sem credenciais guardadas (``lembrar=false``) o pool não consegue abrir sessões novas depois do
 login: ele usa as que foram abertas no aquecimento (enquanto a senha ainda estava em memória).
@@ -29,8 +30,8 @@ from collections import deque
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Sequence, TypeVar
 
-from .client import Carga, Compartilhado, Fluxo, LoginCallback, SigaaClient
-from .errors import CredenciaisInvalidas, SessaoExpirada
+from .client import Carga, Compartilhado, Fluxo, SigaaClient
+from .errors import SessaoExpirada
 
 log = logging.getLogger("sigaa.pool")
 T = TypeVar("T")
@@ -67,14 +68,13 @@ class PoolSigaa:
         fabrica: Callable[[], SigaaClient],
         *,
         maximo: int = 4,
-        credenciais: LoginCallback | None = None,
         tarefas_por_sessao: int = 2,
         espera_falha_s: float = 60.0,
         carga: Carga | None = None,
         pressao_max: float = 0.5,
     ) -> None:
-        """``fabrica``: cria um SigaaClient novo (deslogado) — o pool liga nele o mesmo ``Compartilhado``.
-        ``credenciais``: devolve (usuário, senha) pra abrir sessões novas; None = pool fixo.
+        """``fabrica``: cria um SigaaClient novo (deslogado) — o pool liga nele o mesmo ``Compartilhado``
+        e a credencial da ``principal`` (sem credencial disponível o pool é fixo: não abre sessões novas).
         ``tarefas_por_sessao``: no ``paralelo``, só abre sessão nova se houver pelo menos isso de
         fluxos esperando por sessão nova (um login custa ~3 s ≈ 6 viagens; não compensa pra 1 fluxo).
         ``carga``/``pressao_max``: não abre sessão nova se o SIGAA já está com mais que essa fração do
@@ -83,7 +83,7 @@ class PoolSigaa:
         self.principal = principal
         self._fabrica = fabrica
         self.maximo = max(1, maximo)
-        self._credenciais = credenciais
+        self.credencial = principal.credencial
         self.tarefas_por_sessao = max(1, tarefas_por_sessao)
         self._espera_falha = espera_falha_s
         self._carga = carga if carga is not None else (principal._limite if isinstance(principal._limite, Carga) else None)  # noqa: SLF001
@@ -100,6 +100,7 @@ class PoolSigaa:
     # ------------------------------------------------------------ sessões
     def _adotar(self, s: SigaaClient) -> None:
         s.compartilhado = self.compartilhado
+        s.credencial = self.credencial
         s.pool = self
         self.sessoes.append(s)
 
@@ -124,7 +125,7 @@ class PoolSigaa:
     def _pode_crescer(self) -> bool:
         return (
             not self._fechado
-            and self._credenciais is not None
+            and self.credencial.disponivel
             and len(self.sessoes) + self._criando < self.maximo
             and time.monotonic() - self._falhou_em > self._espera_falha
             and (self._carga is None or self._carga.pressao < self.pressao_max)
@@ -152,17 +153,15 @@ class PoolSigaa:
     async def _nova_sessao(self) -> None:
         s = self._fabrica()
         s.compartilhado = self.compartilhado
+        s.credencial = self.credencial
         s.user_agent = self.principal.user_agent  # o SIGAA vê o mesmo cliente em todas as sessões do aluno
         s.ao_responder = self.principal.ao_responder
         try:
-            usuario, senha = await self._credenciais()  # type: ignore[misc]
-            await s.login(usuario, senha)
+            await s.relogar()
         except Exception as e:  # noqa: BLE001 - falhar ao abrir sessão extra não é erro da rota
             self._falhou_em = time.monotonic()
             log.info("pool: não abriu sessão extra (%s: %s)", type(e).__name__, e)
             await s.close()
-            if isinstance(e, CredenciaisInvalidas):
-                self._credenciais = None
             return
         except asyncio.CancelledError:
             # o pool fechou (logout) no meio do login: o SIGAA já pode ter aceitado a sessão — desloga,
@@ -225,24 +224,12 @@ class PoolSigaa:
         await s.close()
 
     # ------------------------------------------------------------ execução
-    async def _rodar(self, s: SigaaClient, fluxo: Fluxo[T]) -> T:
-        """O fluxo na sessão ``s`` (travada). Sessão caída: reloga (com credenciais do pool) e refaz."""
-        try:
-            return await fluxo(s)
-        except SessaoExpirada:
-            if s._credenciais is None and self._credenciais is not None:  # noqa: SLF001
-                s._credenciais = self._credenciais  # noqa: SLF001
-            if s._credenciais is None:  # noqa: SLF001
-                raise
-            await s.relogar()
-            return await fluxo(s)
-
     async def executar(self, fluxo: Fluxo[T]) -> T:
         """Roda o fluxo na primeira sessão livre (abre outra se todas estiverem ocupadas)."""
         for tentativa in range(self.maximo + 1):
             s = await self._adquirir()
             try:
-                return await self._rodar(s, fluxo)
+                return await s._rodar(fluxo)  # noqa: SLF001 - reloga se a sessão caiu
             except SessaoExpirada:
                 if s is self.principal or tentativa >= self.maximo:
                     raise
@@ -267,7 +254,7 @@ class PoolSigaa:
                 while fila and not erros:
                     i = fila.popleft()
                     try:
-                        res[i] = await self._rodar(s, fluxos[i])
+                        res[i] = await s._rodar(fluxos[i])  # noqa: SLF001
                     except SessaoExpirada as e:
                         if s is atual or s is self.principal:
                             erros[i] = e
@@ -330,7 +317,7 @@ class PoolSigaa:
             try:
                 if await s.manter_viva():
                     vivas += 1
-                elif s is not self.principal and not self._credenciais:
+                elif s is not self.principal and not self.credencial.disponivel:
                     self._liberar(s)
                     await self._descartar(s)
                     continue

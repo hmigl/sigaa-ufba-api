@@ -136,6 +136,8 @@ sequenceDiagram
 - **A senha nunca é gravada.** O token é opaco e o servidor guarda só o hash dele.
 - Com **`lembrar: true`**, a senha fica **cifrada só na memória** (Fernet, chave criada no boot). Assim a API **reloga sozinha** quando o SIGAA derruba a sessão, e o cliente nem percebe.
   Sem `lembrar`, a resposta é `401 sessao_expirada` e o cliente faz login de novo.
+  Se o SIGAA recusar a senha guardada (você trocou a senha, por exemplo), a API a esquece e não tenta de novo: a
+  primeira resposta é `401 credenciais_invalidas` e as seguintes, `401 sessao_expirada`.
 - **Keep-alive**: sessões em uso recebem um toque periódico, pra não caírem no meio do uso.
 - **Uma trava por aluno**: o SIGAA é *stateful*, então a navegação de cada sessão é serializada (alunos diferentes continuam em paralelo).
 - Rotas de sessão: `GET /v1/auth/sessao`, `POST /v1/auth/renovar` e `DELETE /v1/auth/sessao` (faz logout de verdade no SIGAA).

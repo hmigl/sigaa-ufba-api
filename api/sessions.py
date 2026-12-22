@@ -16,8 +16,8 @@ Desenho:
 * keep-alive opcional: sessões usadas recentemente recebem um "toque" periódico pra
   não expirarem no meio do uso;
 * nada vai pro disco: reiniciar o servidor invalida todos os tokens;
-* logout (ou expiração, ou o teto por usuário) ESQUECE a credencial: a cifrada da sessão e as
-  closures que o cliente e o pool guardam pra relogar (ver ``Gerenciador._esquecer``);
+* logout (ou expiração, ou o teto por usuário) ESQUECE a credencial: há uma ``Credencial`` só por
+  sessão da API, a mesma do cliente e do pool (ver ``Gerenciador._esquecer``);
 * Basic auth: a chave da sessão é HMAC(chave aleatória do processo, usuário+senha) — nunca um hash
   rápido e sem sal da senha que um dump de memória permitiria quebrar offline;
 * limite de login: por IP (todas as tentativas; IPv6 por bloco /64) e por USUÁRIO (só as falhas),
@@ -45,7 +45,8 @@ from cryptography.fernet import Fernet
 
 from sigaa import cache as sigaa_cache
 from sigaa.client import Carga, SigaaClient, transporte
-from sigaa.errors import CredenciaisInvalidas, SessaoExpirada
+from sigaa.credencial import Credencial
+from sigaa.errors import CredenciaisInvalidas
 from sigaa.pool import PoolSigaa
 
 from .config import config
@@ -112,9 +113,8 @@ class Sessao:
     lembrar: bool
     origem: str = "token"  # "token" | "basic"
     ultimo_uso: float = field(default_factory=time.time)
-    _cred: bytes | None = field(default=None, repr=False)
-    #: caixinhas ([credencial cifrada]) que as closures de relogin leem; o logout esvazia
-    _cofres: tuple[list, ...] = field(default=(), repr=False)
+    #: a mesma do cliente e do pool: o logout esquece aqui e ninguém mais reloga
+    credencial: Credencial = field(default_factory=Credencial, repr=False)
     _aquecimento: asyncio.Task | None = field(default=None, repr=False)
     #: chave do limite de FALHAS por usuário (HMAC do login): o login e a confirmação de senha das ações
     #: de escrita ("step-up") dividem o mesmo contador
@@ -190,7 +190,7 @@ class Gerenciador:
         self._aquecendo: set[asyncio.Task] = set()
         self._transporte_unico = None  # só com TRANSPORTE_COMPARTILHADO (pra comparação; ver config)
 
-    def _novo_cliente(self, credenciais=None) -> SigaaClient:
+    def _novo_cliente(self, credencial: Credencial | None = None) -> SigaaClient:
         if self._limite is None:
             self._limite = Carga(config.MAX_CONCORRENCIA_SIGAA)
         if config.TRANSPORTE_COMPARTILHADO and self._transporte_unico is None:
@@ -199,7 +199,7 @@ class Gerenciador:
         return SigaaClient(
             config.SIGAA_URL,
             transport=self._transporte_unico,
-            credenciais=credenciais,
+            credenciais=credencial,
             min_interval=config.MIN_INTERVALO,
             folga=config.MIN_FOLGA,
             http2=config.HTTP2,
@@ -207,6 +207,16 @@ class Gerenciador:
             limite=self._limite,
             reusar_views=config.REUSAR_VIEWS,
         )
+
+    def _cifrar(self, usuario: str, senha: str) -> Credencial:
+        """A credencial guardada só cifrada; cada relogin decifra na hora."""
+        cifrada = self._fernet.encrypt(f"{usuario}\x00{senha}".encode())
+
+        async def obter() -> tuple[str, str]:
+            u, s = self._fernet.decrypt(cifrada).decode().split("\x00", 1)
+            return u, s
+
+        return Credencial(obter)
 
     # ------------------------------------------------------------------ criar
     async def criar(self, usuario: str, senha: str, *, lembrar: bool = False, origem: str = "token") -> tuple[str, Sessao]:
@@ -221,37 +231,19 @@ class Gerenciador:
             await self.encerrar_por_chave(mais_ociosa)
 
         lembrar = lembrar and config.PERMITIR_LEMBRAR
-        cred = self._fernet.encrypt(f"{usuario}\x00{senha}".encode()) if lembrar else None
-        cofre = [cred]  # as closures leem daqui: o logout esvazia e nenhuma delas reloga mais
-
-        async def credenciais():
-            if not cofre[0]:
-                raise SessaoExpirada("Sessão expirada e as credenciais não foram guardadas (lembrar=false).")
-            u, s = self._fernet.decrypt(cofre[0]).decode().split("\x00", 1)
-            return u, s
-
-        cli = self._novo_cliente(credenciais if lembrar else None)
+        aquecer = max(1, min(config.POOL_AQUECER, config.POOL_MAX))
+        # Sem ``lembrar``, a senha (cifrada) só vive até o aquecimento abrir as sessões extras do pool.
+        cred = self._cifrar(usuario, senha) if lembrar or aquecer > 1 else Credencial()
+        cli = self._novo_cliente(cred)
         try:
             await cli.login(usuario, senha)
         except Exception:
             await cli.close()
             raise
-        # o pool abre sessões extras com a mesma credencial. Sem ``lembrar``, a senha (cifrada) só
-        # vive até o aquecimento terminar; depois o pool fica com as sessões que já abriu.
-        aquecer = max(1, min(config.POOL_AQUECER, config.POOL_MAX))
-        cred_tmp = cred or (self._fernet.encrypt(f"{usuario}\x00{senha}".encode()) if aquecer > 1 else None)
-
-        async def cred_pool():
-            if not pool_cred[0]:
-                raise SessaoExpirada("Credenciais não guardadas (lembrar=false).")
-            return tuple(self._fernet.decrypt(pool_cred[0]).decode().split("\x00", 1))
-
-        pool_cred = [cred_tmp]
         pool = PoolSigaa(
             cli,
-            lambda: self._novo_cliente(credenciais if lembrar else None),
+            self._novo_cliente,
             maximo=config.POOL_MAX,
-            credenciais=cred_pool if cred_tmp else None,
             tarefas_por_sessao=config.POOL_TAREFAS_POR_SESSAO,
             pressao_max=config.POOL_PRESSAO_MAX,
         )
@@ -262,8 +254,7 @@ class Gerenciador:
                     await pool.aquecer(aquecer)
                 finally:
                     if not lembrar:  # esquece a senha: o pool não abre mais sessões
-                        pool_cred[0] = None
-                        pool._credenciais = None  # noqa: SLF001
+                        cred.esquecer()
 
             t = asyncio.create_task(aquecimento())
             self._aquecendo.add(t)
@@ -278,8 +269,7 @@ class Gerenciador:
             expira_em=agora + config.TOKEN_TTL_HORAS * 3600,
             lembrar=lembrar,
             origem=origem,
-            _cred=cred,
-            _cofres=(cofre, pool_cred),
+            credencial=cred,
             _aquecimento=t,
             chave_falhas=chave_usuario(usuario),
         )
@@ -380,19 +370,11 @@ class Gerenciador:
 
     @staticmethod
     def _esquecer(sess: Sessao) -> None:
-        """Solta a credencial: a cifrada da sessão, as caixinhas que as closures leem e as próprias
-        closures no cliente/pool (alguém com a ``Sessao`` na mão — uma rota em voo — não reloga mais)."""
-        for cofre in sess._cofres:
-            cofre[0] = None
-        sess._cred = None
+        """Esquece a credencial e para o aquecimento: alguém com a ``Sessao``, o cliente ou o pool na mão
+        (uma rota em voo) não reloga mais."""
+        sess.credencial.esquecer()
         if sess._aquecimento is not None and not sess._aquecimento.done():
             sess._aquecimento.cancel()
-        if sess.pool is not None:
-            sess.pool._credenciais = None  # noqa: SLF001
-            for s in list(sess.pool.sessoes):
-                s._credenciais = None  # noqa: SLF001
-        if sess.cliente is not None:
-            sess.cliente._credenciais = None  # noqa: SLF001
 
     def _expurgar(self) -> None:
         agora = time.time()

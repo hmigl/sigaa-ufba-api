@@ -22,7 +22,7 @@ from api.deps import SessaoAtual
 from api.main import app
 from sigaa import cache as SC
 from sigaa.client import SigaaClient
-from sigaa.errors import CredenciaisInvalidas
+from sigaa.errors import CredenciaisInvalidas, SessaoExpirada
 
 RAIZ = Path(__file__).resolve().parents[2]
 _PREAQUECER_REAL = C.CacheHTTP._preaquecer
@@ -108,9 +108,9 @@ async def test_token_de_um_nao_acessa_outro():
 async def test_repr_da_sessao_nao_mostra_credencial():
     g = S.Gerenciador()
     _, sess = await g.criar("fulano", "senha-secreta", lembrar=True)
-    assert sess._cred  # lembrar guarda a senha cifrada...
-    r = repr(sess)
-    assert "_cred" not in r and sess._cred.decode() not in r and "senha-secreta" not in r  # ...mas nunca no repr
+    assert await sess.credencial.obter() == ("fulano", "senha-secreta")  # lembrar guarda a senha...
+    for obj in (sess, sess.credencial, sess.cliente, sess.pool):  # ...mas nunca no repr
+        assert "senha-secreta" not in repr(obj) and "fulano" not in repr(obj)
     await g.parar()
 
 
@@ -119,10 +119,24 @@ async def test_logout_esquece_a_credencial_do_cliente_e_do_pool():
     g = S.Gerenciador()
     token, sess = await g.criar("fulano", "senha-secreta", lembrar=True)
     cli, pool = sess.cliente, sess.pool
-    assert cli._credenciais is not None and pool._credenciais is not None
+    assert sess.credencial.disponivel
+    assert cli.credencial is sess.credencial and pool.credencial is sess.credencial  # uma só, sem cópias
     assert await g.encerrar(token)
-    assert cli._credenciais is None and pool._credenciais is None and sess._cred is None
-    assert all(s._credenciais is None for s in pool.sessoes)
+    assert not sess.credencial.disponivel
+    with pytest.raises(SessaoExpirada):
+        await cli.relogar()
+
+
+@pytest.mark.asyncio
+async def test_sem_lembrar_a_senha_so_vive_ate_o_aquecimento(monkeypatch):
+    monkeypatch.setattr(config, "POOL_AQUECER", 2)
+    g = S.Gerenciador()
+    _, sess = await g.criar("fulano", "senha-secreta", lembrar=False)
+    await sess._aquecimento
+    assert sess.pool.tamanho == 2  # abriu a sessão extra...
+    assert not sess.credencial.disponivel  # ...e esqueceu
+    assert all(s.credencial is sess.credencial for s in sess.pool.sessoes)
+    await g.parar()
 
 
 @pytest.mark.asyncio
@@ -133,7 +147,7 @@ async def test_sessao_derrubada_pelo_teto_por_usuario_tambem_esquece(monkeypatch
     await g.criar("fulano", "x", lembrar=True)
     await g.criar("fulano", "x", lembrar=True)  # derruba a mais antiga
     assert await g.obter(t1) is None
-    assert s1.cliente._credenciais is None and s1.pool._credenciais is None and s1._cred is None
+    assert not s1.credencial.disponivel
     await g.parar()
 
 
@@ -145,7 +159,7 @@ async def test_expurgo_por_ociosidade_e_absoluto(monkeypatch):
     s1.ultimo_uso -= config.TOKEN_OCIOSO_MIN * 60 + 1
     s2.expira_em = time.time() - 1
     assert await g.obter(t1) is None and await g.obter(t2) is None
-    assert g.total == 0 and s1.cliente._credenciais is None and s2.cliente._credenciais is None
+    assert g.total == 0 and not s1.credencial.disponivel and not s2.credencial.disponivel
 
 
 @pytest.mark.asyncio
@@ -190,7 +204,7 @@ async def test_logout_basic_encerra_a_sessao_de_verdade(monkeypatch, sigaa_falso
         sess = next(iter(S.gerenciador._sessoes.values()))
         assert (await c.delete("/v1/auth/sessao", headers=_basic("fulano", "x"))).status_code == 204
     assert S.gerenciador.total == 0  # antes: só o logout no SIGAA, a sessão (com a senha cifrada) ficava
-    assert sess._cred is None and sess.cliente._credenciais is None
+    assert not sess.credencial.disponivel
 
 
 @pytest.mark.asyncio

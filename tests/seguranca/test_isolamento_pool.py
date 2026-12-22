@@ -11,8 +11,8 @@ from sigaa.pool import PoolSigaa, em_prioridade_baixa, prioridade_baixa
 
 
 class Falso(SigaaClient):
-    def __init__(self, dono: str):
-        super().__init__("http://sigaa.invalid")
+    def __init__(self, dono: str, **kw):
+        super().__init__("http://sigaa.invalid", **kw)
         self.dono = dono
 
     async def login(self, usuario, senha):
@@ -27,7 +27,7 @@ def _pool(dono: str) -> PoolSigaa:
     async def cred():
         return dono, "senha-ficticia"
 
-    return PoolSigaa(Falso(dono), lambda: Falso(dono), maximo=3, credenciais=cred, tarefas_por_sessao=1)
+    return PoolSigaa(Falso(dono, credenciais=cred), lambda: Falso(dono), maximo=3, tarefas_por_sessao=1)
 
 
 def test_sessoes_e_memo_de_um_aluno_nunca_vao_pro_pool_do_outro():

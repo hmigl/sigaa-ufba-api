@@ -77,8 +77,8 @@ def test_sessoes_novas_do_pool_chamam_o_gancho_da_principal():
         return "aluno", "senha"
 
     async def main():
-        principal = _cliente(ao_responder=lambda p: vistas.append(p.url))
-        pool = PoolSigaa(principal, _cliente, maximo=2, credenciais=cred)
+        principal = _cliente(ao_responder=lambda p: vistas.append(p.url), credenciais=cred)
+        pool = PoolSigaa(principal, _cliente, maximo=2)
         await pool._nova_sessao()  # noqa: SLF001 - abre a sessão extra sem depender da heurística do paralelo
         await principal.close()
 

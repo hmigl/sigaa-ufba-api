@@ -15,6 +15,8 @@ Documentos desta pasta:
 * Nunca é gravada em disco nem em log.
 * Com `lembrar`, fica cifrada (Fernet, chave gerada no boot) só na memória.
 * O logout, a expiração e a sessão derrubada esquecem a senha e cancelam qualquer relogin pendente.
+* Há um dono só da senha por sessão (`sigaa/credencial.py`), o mesmo pro cliente e pro pool. Se o SIGAA a recusar
+  num relogin, ela também é esquecida.
 * O processo sobe sem core dump e sem ptrace.
 
 **Token**
