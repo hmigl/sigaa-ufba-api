@@ -125,6 +125,7 @@ Pra testar tudo pelo navegador, abra **http://localhost:8000/docs**: cada rota t
 | entender login, cache, erros e desempenho | [docs/GUIA.md](docs/GUIA.md) |
 | usar como biblioteca Python ou em JavaScript | [examples/](examples) |
 | saber como cada tela do SIGAA foi mapeada | [docs/mapeamento/](docs/mapeamento) |
+| ver o que mudou em cada versão | [CHANGELOG.md](CHANGELOG.md) |
 | contribuir | [docs/CONTRATO.md](docs/CONTRATO.md) |
 | saber o que a API garante de segurança e configurar produção | [docs/seguranca/](docs/seguranca/README.md) · reportar falha: [SECURITY.md](SECURITY.md) |
 
