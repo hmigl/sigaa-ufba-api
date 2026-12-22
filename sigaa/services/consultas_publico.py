@@ -15,9 +15,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import date
-from urllib.parse import urlencode, urljoin
 
-from sigaa.client import JsfLink, Page, SigaaClient, form_fields
+from sigaa.client import JsfLink, Page, SigaaClient
 from sigaa.errors import NaoEncontrado, NavegacaoInvalida, SigaaError
 from sigaa.models.consultas_publico import (
     AcaoExtensao,
@@ -194,28 +193,6 @@ def _botao(page: Page, form_id: str, valor: str) -> tuple[str, str]:
     raise NavegacaoInvalida(f"Botão '{valor}' não encontrado no formulário '{form_id}'.")
 
 
-async def _submit(
-    c: SigaaClient, page: Page, form_id: str, extra: dict[str, str] | None = None, botao: tuple[str, str] | None = None
-) -> Page:
-    """Igual a ``c.submit``, mas com o corpo em ISO-8859-1: o SIGAA decodifica o POST como latin-1, e o httpx
-    manda UTF-8 — texto acentuado ('computação', 'JOSÉ') chegaria corrompido e a busca voltaria vazia."""
-    form = page.form(form_id)
-    if form is None:
-        raise NavegacaoInvalida(f"Formulário '{form_id}' não está na página.")
-    data = form_fields(form)
-    if botao:
-        data[botao[0]] = botao[1]
-    if extra:
-        data.update({k: str(v) for k, v in extra.items()})
-    corpo = urlencode(list(data.items()), encoding="iso-8859-1", errors="xmlcharrefreplace").encode("ascii")
-    return await c.post(
-        urljoin(page.url, form.get("action") or page.url),
-        {},
-        content=corpo,
-        headers={"Content-Type": "application/x-www-form-urlencoded; charset=ISO-8859-1"},
-    )
-
-
 def _nivel(n: str, validos: set[str]) -> str:
     n = (n or "").upper().strip()
     if n not in validos:
@@ -330,7 +307,7 @@ async def turmas_curso(
     extra = {"form:inputAno": str(ano), "form:inputPeriodo": str(periodo)}
     if codigo:
         extra[_campo_por_rotulo(page, "form", "Código")] = codigo.strip().upper()
-    res = await _submit(c, page, "form", extra, botao=("form:buscar", "Buscar"))
+    res = await c.submit(page, "form", extra, botao=("form:buscar", "Buscar"))
     return await rodar(parse_turmas_curso, res.html)
 
 
@@ -357,7 +334,7 @@ async def _buscar_componentes_page(
         extra.update({"form:checkNome": "on", _campo_por_rotulo(page, "form", "Nome do Componente"): nome.strip()})
     if unidade_id:
         extra.update({"form:checkUnidade": "on", "form:unidades": str(unidade_id)})
-    return await _submit(c, page, "form", extra, botao=("form:btnBuscarComponentes", "Buscar Componentes"))
+    return await c.submit(page, "form", extra, botao=("form:btnBuscarComponentes", "Buscar Componentes"))
 
 
 async def buscar_componentes(
@@ -450,7 +427,7 @@ async def buscar_turmas(
         "formTurma:inputAno": str(ano),
         "formTurma:inputPeriodo": str(periodo),
     }
-    res = await _submit(c, page, "formTurma", extra, botao=_botao(page, "formTurma", "Buscar"))
+    res = await c.submit(page, "formTurma", extra, botao=_botao(page, "formTurma", "Buscar"))
     turmas = await rodar(parse_turmas_publicas, res.html)
     if componente:
         alvo = _norm(componente)
@@ -468,7 +445,7 @@ async def buscar_docentes(
         raise ValueError("Informe nome e/ou departamento_id.")
     page = await c.get(f"{PUB}/docente/busca_docentes.jsf?aba=p-academico")
     extra = {"form:nome": (nome or "").strip(), "form:departamento": str(departamento_id or 0)}
-    res = await _submit(c, page, "form", extra, botao=("form:buscar", "Buscar"))
+    res = await c.submit(page, "form", extra, botao=("form:buscar", "Buscar"))
     return await rodar(parse_busca_docentes, res.html)
 
 
@@ -523,7 +500,7 @@ async def centro(c: SigaaClient, centro_id: int) -> Centro:
 async def listar_departamentos(c: SigaaClient, *, centro_id: int | None = None) -> list[DepartamentoResumo]:
     """Departamentos (``departamento/lista.jsf``, POST do form 'form' com o centro — 0 = todos)."""
     page = await c.get(f"{PUB}/departamento/lista.jsf?aba=p-academico")
-    res = await _submit(c, page, "form", {"form:programas": str(centro_id or 0)}, botao=("form:buscar", "Buscar"))
+    res = await c.submit(page, "form", {"form:programas": str(centro_id or 0)}, botao=("form:buscar", "Buscar"))
     return await rodar(parse_lista_departamentos, res.html)
 
 
@@ -558,7 +535,7 @@ async def responsaveis(c: SigaaClient, tipo: str = "chefes") -> list[Responsavel
     if tipo not in TIPOS_RESPONSAVEL:
         raise ValueError(f"tipo inválido: {tipo!r}. Use um de {sorted(TIPOS_RESPONSAVEL)}.")
     page = await c.get(f"{PUB}/academico/busca_responsavel.jsf?aba=p-academico")
-    res = await _submit(c, page, "form", {"form:tipoConsulta": TIPOS_RESPONSAVEL[tipo]}, botao=("form:btnBuscar", "Buscar"))
+    res = await c.submit(page, "form", {"form:tipoConsulta": TIPOS_RESPONSAVEL[tipo]}, botao=("form:btnBuscar", "Buscar"))
     return await rodar(parse_responsaveis, res.html, tipo)
 
 
@@ -568,12 +545,6 @@ async def responsaveis(c: SigaaClient, tipo: str = "chefes") -> list[Responsavel
 BIB = "/sigaa/public/biblioteca"
 NIVEIS_PROCESSO = {"S": "Stricto sensu", "L": "Lato sensu", "T": "Técnico", "I": "Infantil/Fundamental", "F": "Formação complementar"}
 _NADA = re.compile(r"Não foram encontrad|Nenhum[^.]*encontrad|Nenhum (resultado|registro)|Não há", re.I)
-
-
-def _ex1s_sem_acento(v) -> str:
-    """O SIGAA lê o corpo do POST como ISO-8859-1 e o SigaaClient (httpx) manda UTF-8: texto acentuado
-    chega corrompido e a busca volta vazia. As buscas públicas ignoram acento, então mandamos sem."""
-    return unicodedata.normalize("NFKD", str(v)).encode("ascii", "ignore").decode()
 
 
 # ------------------------------------------------------------------ helpers
@@ -617,16 +588,6 @@ async def _ex1s_proxima(c: SigaaClient, page: Page) -> Page | None:
     return await c.clicar(page, link) if link else None
 
 
-async def _ex1s_post_form(c: SigaaClient, page: Page, form_id: str, extra: dict[str, str], tirar: tuple[str, ...] = ()) -> Page:
-    """Como c.submit, mas permite TIRAR campos (select múltiplo vazio não pode ir com valor '')."""
-    form = page.form(form_id)
-    if form is None:
-        raise NavegacaoInvalida(f"Formulário '{form_id}' não está na página.")
-    data = {k: v for k, v in form_fields(form).items() if k not in tirar}
-    data.update(extra)
-    return await c.post(urljoin(page.url, form.get("action") or page.url), data)
-
-
 # ------------------------------------------------------------------ biblioteca
 async def _ex1s_pesquisar_acervo(
     c: SigaaClient,
@@ -652,7 +613,7 @@ async def _ex1s_pesquisar_acervo(
         if nome is None:
             raise NavegacaoInvalida(f"Campo '{check}' não encontrado na busca do acervo.")
         extra[f"{f}:{check}"] = "true"
-        extra[nome] = _ex1s_sem_acento(valor)
+        extra[nome] = str(valor)
 
     if titulo:
         texto("checkTitulo", titulo)
@@ -769,7 +730,7 @@ async def buscar_artigos(
     ):
         if valor:
             extra[f"{f}:{check}"] = "true"
-            extra[f"{f}:{campo}"] = _ex1s_sem_acento(valor)
+            extra[f"{f}:{campo}"] = str(valor)
     if not extra:
         raise SigaaError("Informe título, autor ou palavras-chave.")
     for rot, valor in (("Ordenação", ordenacao), ("Registros por página", registros_por_pagina)):
@@ -802,7 +763,7 @@ async def buscar_aquisicoes(
         if valor:
             nome = _ex1s_campo_por_rotulo(page, fid, rot, "input")
             if nome:
-                extra[nome] = _ex1s_sem_acento(valor)
+                extra[nome] = str(valor)
     botao = form.find("input", attrs={"value": "Pesquisar"})
     page = await c.submit(page, fid, extra, botao=(botao["name"], "Pesquisar"))
     _ex1s_validar(page)
@@ -820,7 +781,7 @@ async def novas_aquisicoes(
         extra["form:inicio"] = desde.strftime("%d/%m/%Y")
     if area_cnpq:
         extra["form:somAreaCNPQ"] = str(area_cnpq)
-    page = await _ex1s_post_form(c, page, "form", extra, tirar=("form:smlbxBibliotecas",))
+    page = await c.submit(page, "form", extra, remover=("form:smlbxBibliotecas",))  # select múltiplo vazio não pode ir com valor ''
     _ex1s_validar(page)
     return await rodar(parse_novas_aquisicoes, page.html)
 
@@ -886,7 +847,7 @@ async def listar_acordos_mobilidade(
             nome = _ex1s_campo_da_linha(page, f, check, "text")
             if nome:
                 extra[f"{f}:{check}"] = "on"
-                extra[nome] = _ex1s_sem_acento(valor)
+                extra[nome] = str(valor)
     page = await c.submit(page, f, extra, botao=(f"{f}:btnBusca", "Buscar"))
     _ex1s_validar(page)
     return await rodar(parse_acordos_mobilidade, page.html)
@@ -899,7 +860,7 @@ PROG = "/sigaa/public/programa"
 async def listar_programas_pos(c: SigaaClient, *, nome: str | None = None, id_centro: int | None = None) -> list[ProgramaPosResumo]:
     """Programas de pós-graduação (programa/lista.jsf + 'Buscar'), filtráveis por palavra e centro."""
     page = await c.get(f"{PROG}/lista.jsf?aba=p-stricto")
-    extra = {"form:nomePrograma": _ex1s_sem_acento(nome or ""), "form:programas": str(id_centro or 0)}
+    extra = {"form:nomePrograma": nome or "", "form:programas": str(id_centro or 0)}
     page = await c.submit(page, "form", extra, botao=("form:buscar", "Buscar"))
     _ex1s_validar(page)
     return await rodar(parse_programas_pos, page.html)
@@ -973,35 +934,6 @@ _EX2_PARAMS = re.compile(r"'([^']+)'\s*:\s*'([^']*)'")
 
 
 # ------------------------------------------------------------------ infra
-async def _ex2_enviar(
-    c: SigaaClient,
-    page: Page,
-    form_id: str,
-    extra: dict[str, str] | None = None,
-    botao: tuple[str, str] | None = None,
-    sem: tuple[str, ...] = (),
-) -> Page:
-    """Submete ``form_id`` de ``page`` (ViewState incluso) codificando o corpo em ISO-8859-1."""
-    form = page.form(form_id)
-    if form is None:
-        raise NavegacaoInvalida(f"Formulário '{form_id}' não está na página {page.url}.")
-    data = form_fields(form)
-    for k in sem:
-        data.pop(k, None)
-    if botao:
-        data[botao[0]] = botao[1]
-    if extra:
-        data.update({k: str(v) for k, v in extra.items()})
-    corpo = urlencode(list(data.items()), encoding="iso-8859-1", errors="xmlcharrefreplace").encode("ascii")
-    action = urljoin(page.url, form.get("action") or page.url)
-    return await c.post(
-        action,
-        {},
-        content=corpo,
-        headers={"Content-Type": "application/x-www-form-urlencoded; charset=ISO-8859-1"},
-    )
-
-
 def _ex2_filtros(pares: list[tuple[str, str, object]]) -> dict[str, str]:
     """[(checkbox, campo, valor)] → campos do form, marcando o checkbox de cada filtro informado."""
     out: dict[str, str] = {}
@@ -1024,12 +956,6 @@ def _ex2_link(page: Page, param: str, valor: int):
     return None
 
 
-async def _ex2_clicar(c: SigaaClient, page: Page, link) -> Page:
-    """Clique num commandLink. Igual a ``c.clicar``, mas em latin-1: o form do link pode ser o
-    próprio form de busca (laboratórios), com o texto acentuado digitado."""
-    return await _ex2_enviar(c, page, link.form_id, link.params)
-
-
 # ------------------------------------------------------------------ pesquisa
 async def _buscar_projetos_page(c: SigaaClient, **f) -> Page:
     F = "formConsulta"
@@ -1044,7 +970,7 @@ async def _buscar_projetos_page(c: SigaaClient, **f) -> Page:
         (f"{F}:checkArea", f"{F}:area", f.get("area_id")),
         (f"{F}:checkAgencia", f"{F}:agencia", f.get("agencia_id")),
     ])
-    return await _ex2_enviar(c, page, F, extra, botao=(f"{F}:buscar", "Buscar"))
+    return await c.submit(page, F, extra, botao=(f"{F}:buscar", "Buscar"))
 
 
 async def buscar_projetos_pesquisa(
@@ -1082,7 +1008,7 @@ async def obter_projeto_pesquisa(
     link = _ex2_link(page, "id", projeto_id)
     if link is None:
         raise NaoEncontrado(f"Projeto de pesquisa {projeto_id} não está na lista com esses filtros.")
-    det = await _ex2_clicar(c, page, link)
+    det = await c.clicar(page, link)
     proj = await rodar(parse_projeto_pesquisa, det.html)
     if not proj.titulo and not proj.codigo:
         raise NaoEncontrado(f"Projeto de pesquisa {projeto_id} não abriu.")
@@ -1099,7 +1025,7 @@ async def buscar_bases_pesquisa(
         (f"{F}:checkNome", f"{F}:nome", nome),
         (f"{F}:checkCoordenador", f"{F}:nomeCoordenador", coordenador),
     ])
-    res = await _ex2_enviar(c, page, F, extra, botao=(f"{F}:buscar", "Buscar"))
+    res = await c.submit(page, F, extra, botao=(f"{F}:buscar", "Buscar"))
     return await rodar(parse_bases_pesquisa, res.html)
 
 
@@ -1125,7 +1051,7 @@ async def buscar_bolsistas_pesquisa(
         (f"{F}:checkCentro", f"{F}:centro", centro_id),
         (f"{F}:checkCurso", f"{F}:curso", curso_id),
     ])
-    res = await _ex2_enviar(c, page, F, extra, botao=(f"{F}:buscar", "Buscar"))
+    res = await c.submit(page, F, extra, botao=(f"{F}:buscar", "Buscar"))
     if "deveria ser uma lista de n" in res.html:
         raise SigaaError("Consulta de bolsistas indisponível neste SIGAA (parâmetro de sistema não configurado).")
     return await rodar(parse_bolsistas_pesquisa, res.html)
@@ -1143,7 +1069,7 @@ async def _buscar_laboratorios_page(c: SigaaClient, **f) -> Page:
         (f"{F}:selectBuscaLaboratorioComPrestacaoServicos", f"{F}:buscaPrestaServicos", f.get("presta_servicos")),
         (f"{F}:selectBuscaServicoPrestado", f"{F}:servicoPrestado", f.get("servico")),
     ])
-    return await _ex2_enviar(c, page, F, extra, botao=(f"{F}:btnBuscar", "Buscar"))
+    return await c.submit(page, F, extra, botao=(f"{F}:btnBuscar", "Buscar"))
 
 
 async def buscar_laboratorios(
@@ -1178,7 +1104,7 @@ async def obter_laboratorio(
     link = _ex2_link(page, "id", laboratorio_id)
     if link is None:
         raise NaoEncontrado(f"Laboratório {laboratorio_id} não está na lista com esses filtros.")
-    det = await _ex2_clicar(c, page, link)
+    det = await c.clicar(page, link)
     lab = await rodar(parse_laboratorio, det.html)
     if not lab.nome and not lab.codigo:
         raise NaoEncontrado(f"Laboratório {laboratorio_id} não abriu.")
@@ -1197,7 +1123,7 @@ async def _buscar_extensao_page(c: SigaaClient, **f) -> Page:
     ])
     # a tela já vem com "Tipo de Atividade" marcado (PROGRAMA); sem tipo pedido, desmarca
     sem = () if f.get("tipo_id") else (f"{F}:selectBuscaTipoAtividade",)
-    return await _ex2_enviar(c, page, F, extra, botao=(f"{F}:btBuscar", "Buscar"), sem=sem)
+    return await c.submit(page, F, extra, botao=(f"{F}:btBuscar", "Buscar"), remover=sem)
 
 
 async def buscar_acoes_extensao(
@@ -1232,7 +1158,7 @@ async def obter_acao_extensao(
         link = _ex2_link(page, "idAtividadeExtensaoSelecionada", acao_id)
         if link is None:
             raise NaoEncontrado(f"Ação de extensão {acao_id} não está na lista com esses filtros.")
-        det = await _ex2_clicar(c, page, link)
+        det = await c.clicar(page, link)
     else:
         det = await c.get(URL_EXTENSAO_LINK.format(id=int(acao_id)))
     acao = await rodar(parse_acao_extensao, det.html)
@@ -1252,7 +1178,7 @@ async def listar_inscricoes_extensao(
             (f"{F}:selectBuscaTitulo", f"{F}:buscaTitulo", titulo),
             (f"{F}:selectBuscaTipoAtividade", f"{F}:buscaTipoAcao", tipo_id),
         ])
-        page = await _ex2_enviar(c, page, F, extra, botao=(f"{F}:cmdFiltarPeriodosInscricao", "Filtrar"))
+        page = await c.submit(page, F, extra, botao=(f"{F}:cmdFiltarPeriodosInscricao", "Filtrar"))
     return await rodar(parse_inscricoes_extensao, page.html)
 
 
@@ -1273,7 +1199,7 @@ async def _ex2_a4j_centro(c: SigaaClient, page: Page, centro_id: int) -> Page:
     if not container:
         raise NavegacaoInvalida("Select de centro sem a4j reconhecível em Cursos Abertos.")
     extra = {"AJAXREQUEST": container, "formPrincipal:idCentro": str(centro_id), **params}
-    return await _ex2_enviar(c, page, "formPrincipal", extra)
+    return await c.submit(page, "formPrincipal", extra)
 
 
 async def listar_departamentos_cursos_abertos(c: SigaaClient, centro_id: int) -> list[DepartamentoCursoAberto]:
@@ -1299,7 +1225,7 @@ async def _buscar_cursos_abertos_page(
         if resp.viewstate:  # o a4j pode avançar o ViewState da tela
             extra["javax.faces.ViewState"] = resp.viewstate
         extra["formPrincipal:idDepartamento"] = str(departamento_id)
-    return await _ex2_enviar(c, page, "formPrincipal", extra, botao=("formPrincipal:buscarTurmas", "Buscar"))
+    return await c.submit(page, "formPrincipal", extra, botao=("formPrincipal:buscarTurmas", "Buscar"))
 
 
 async def buscar_cursos_abertos(
@@ -1323,7 +1249,7 @@ async def obter_curso_aberto(
     link = _ex2_link(page, "tid", turma_id)
     if link is None:
         raise NaoEncontrado(f"Turma aberta {turma_id} não está na lista.")
-    det = await _ex2_clicar(c, page, link)
+    det = await c.clicar(page, link)
     curso = await rodar(parse_curso_aberto, det.html)
     if not curso.nome:
         raise NaoEncontrado(f"Turma aberta {turma_id} não abriu.")

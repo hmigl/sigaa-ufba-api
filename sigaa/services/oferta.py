@@ -35,7 +35,6 @@ from ..models.oferta import (
 )
 from ..parsers import consultas as P
 from ..cpu import rodar
-from . import consultas
 
 #: primeiro período com turmas no SIGAA da UFBA (antes disso a consulta não acha nada)
 PRIMEIRO_PERIODO = (2023, 1)
@@ -99,7 +98,7 @@ def _periodo_do_form(page) -> str | None:
 async def _buscar_sem_periodo(c: SigaaClient, extra: dict[str, str]):
     page = await c.menu("buscaTurmaBean.popularBuscaGeral")
     # o checkbox "Ano-Período" vem MARCADO: tirá-lo do POST é o que faz o SIGAA buscar em todos os períodos
-    res = await consultas._submit(c, page, "form", extra, botao=("form:buttonBuscar", "Buscar"), remover=("form:checkAnoPeriodo",))
+    res = await c.submit(page, "form", extra, botao=("form:buttonBuscar", "Buscar"), remover=("form:checkAnoPeriodo",))
     return page, res
 
 

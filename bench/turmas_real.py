@@ -29,7 +29,6 @@ sys.path.insert(0, str(RAIZ / "bench"))
 
 from sigaa.client import SigaaClient  # noqa: E402
 from sigaa.parsers import consultas as P  # noqa: E402
-from sigaa.services import consultas as S  # noqa: E402
 
 UNIDADES = [2355, 2255, 1113, 1318, 1349, 1115, 2031, 1838, 1370]  # as da issue #6
 
@@ -81,7 +80,7 @@ async def main() -> None:
         for un in unidades:
             portal, t_portal = await _cronometrar(c.portal())
             form, t_menu = await _cronometrar(c._disparar_menu(portal, "buscaTurmaBean.popularBuscaGeral"))
-            res, t_busca = await _cronometrar(S._submit(c, form, "form", _filtros(un, a.ano, a.periodo), botao=("form:buttonBuscar", "Buscar")))
+            res, t_busca = await _cronometrar(c.submit(form, "form", _filtros(un, a.ano, a.periodo), botao=("form:buttonBuscar", "Buscar")))
             n = len(P.parse_busca_turmas(res.content))
             contagem[un] = n
             abrir.append(t_portal + t_menu)
@@ -101,7 +100,7 @@ async def main() -> None:
                 break
             try:
                 r2, t2 = await _cronometrar(
-                    S._submit(c, anterior, "form", _filtros(un, a.ano, a.periodo), botao=("form:buttonBuscar", "Buscar"), remover=_checks_antigos(anterior))
+                    c.submit(anterior, "form", _filtros(un, a.ano, a.periodo), botao=("form:buttonBuscar", "Buscar"), remover=_checks_antigos(anterior))
                 )
             except Exception as exc:  # noqa: BLE001 — medição: registrar e parar
                 print(f"| {un} | — | recusado: {type(exc).__name__} | — | — |")

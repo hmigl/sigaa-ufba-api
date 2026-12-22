@@ -8,7 +8,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from sigaa.client import Page
+from sigaa.client import Page, SigaaClient, corpo_form
 from sigaa.models.academico import Historico
 from sigaa.models.consultas import DocenteTurma, TurmaOferta
 from sigaa.models.oferta import Confianca, OrigemRequisito, Paridade, TurmasDoComponente
@@ -40,8 +40,10 @@ class FakeBusca:
         assert bean == "buscaTurmaBean.popularBuscaGeral"
         return _page("turmas_componente_todos.html")
 
-    async def post(self, url, data, content=None, headers=None):
-        self.posts.append(parse_qs(content.decode("ascii"), keep_blank_values=True))
+    submit = SigaaClient.submit  # o de verdade: monta os campos do form e chama o ``post`` daqui
+
+    async def post(self, url, data):
+        self.posts.append(parse_qs(corpo_form(data).decode("ascii"), keep_blank_values=True))
         return _page(self.resposta)
 
     async def paralelo(self, fluxos):

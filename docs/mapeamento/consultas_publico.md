@@ -14,10 +14,7 @@ No fim está a seção **CONTRATO DOS SERVIÇOS**, com a assinatura de cada serv
 ## Avisos gerais
 
 - **Cliente anônimo.** Os serviços recebem um `SigaaClient()` **sem** `login()` e usam só `c.get` / `c.post` / `c.clicar`. A rota deve criar um cliente por requisição (ou um pool anônimo) com `SigaaClient(min_interval=0.35)`. O padrão de 0,25 s está abaixo da regra de ≥0,3 s.
-- **Encoding dos POSTs** (problema real, afeta o projeto inteiro).
-  - O SIGAA decodifica o corpo do POST como **ISO-8859-1**, mas o `SigaaClient` (httpx, `data=`) manda **UTF-8**. Qualquer filtro com acento chega corrompido e a busca volta vazia. Medido nas duas frentes extras: com "educação" deu 131 resultados em latin-1 e 0 em UTF-8.
-  - Contorno aqui: os serviços do núcleo usam `_submit()`, que monta o corpo com `urlencode(..., encoding="iso-8859-1")` e posta com `c.post(url, {}, content=corpo, headers=...)`. extras2 usa `_ex2_enviar` (o mesmo). extras1 manda os textos livres sem acento.
-  - **Correção sugerida no `sigaa/client.py`** (fora do meu escopo): em `post()`, trocar `data=` por `content=urlencode(data, encoding="iso-8859-1", errors="xmlcharrefreplace")` com `Content-Type: application/x-www-form-urlencoded`.
+- **Encoding dos POSTs.** O SIGAA decodifica o corpo do POST como **ISO-8859-1**; em UTF-8, qualquer filtro com acento chega corrompido e a busca volta vazia (medido: "educação" deu 131 resultados em latin-1 e 0 em UTF-8). O `SigaaClient` já manda em latin-1 (`corpo_form`): os serviços usam `c.submit`/`c.clicar` e nunca montam o corpo à mão.
 - **Charset das respostas.** Os portais de centro/departamento vêm em **UTF-8**; o resto vem em **ISO-8859-1**. O `Page.html` já decodifica pelo header. Os parsers aceitam `str` ou `bytes`: em bytes tentam UTF-8 estrito e caem pra latin-1.
 - **Id inexistente não dá 404.**
   - `centro/portal.jsf?id=1` devolve o template vazio (h1 `()`).
@@ -326,12 +323,9 @@ Recon em 19/10/2026, SIGAA UFBA v4.13.8_41_hotfix. Páginas cruas em `recon/page
 
 ### Avisos gerais (valem pra todas as telas)
 
-- **Encoding do POST (bug do `SigaaClient`, afeta todas as áreas):** o SIGAA lê o corpo `application/x-www-form-urlencoded`
-  como **ISO-8859-1**; o httpx manda **UTF-8**. Resultado: qualquer texto acentuado chega corrompido e a busca volta vazia
-  (testado: `nomePrograma=computação` em UTF-8 → "Nenhum programa foi encontrado"; em ISO-8859-1 → 4 programas;
-  `computacao` sem acento → 4). **Correção sugerida no `client.py`:** em `post()`, mandar
-  `content=urlencode(data, encoding="iso-8859-1", errors="xmlcharrefreplace")` com o header de form, em vez de `data=`.
-  Enquanto isso, meus serviços tiram o acento dos textos livres (`_ex1s_sem_acento`); as buscas públicas ignoram acento.
+- **Encoding do POST:** o SIGAA lê o corpo `application/x-www-form-urlencoded` como **ISO-8859-1**, e é assim que o `SigaaClient`
+  manda (testado: `nomePrograma=computação` em UTF-8 → "Nenhum programa foi encontrado"; em ISO-8859-1 → 4 programas;
+  `computacao` sem acento → 4). O texto vai como o usuário digitou, com acento.
 - **Encoding da resposta:** quase tudo vem `charset=ISO-8859-1`; o **portal público dos programas** (`/sigaa/public/programa/*.jsf`)
   vem `charset=utf-8` no header (o `<meta>` diz iso-8859-1, ignore). Alguns `title=` do menu do programa vêm com mojibake
   (`ApresentaÃ§Ã£o`) direto do servidor — o parser conserta (`_ex1_mojibake`).
@@ -511,7 +505,7 @@ Como nunca apareceu linha, o link "Visualizar Acordo de Cooperação" e seu par�
 ### 5. Programas de pós-graduação
 
 #### 5.1 Lista — `GET /sigaa/public/programa/lista.jsf?aba=p-stricto` (ou `p-academico`) + POST "Buscar"
-O GET só traz o form `form`: `form:nomePrograma` (palavra-chave, sem acento — ver aviso), `form:programas` (centro: 0 Todos,
+O GET só traz o form `form`: `form:nomePrograma` (palavra-chave), `form:programas` (centro: 0 Todos,
 1283 Esc. Administração, 1235 Belas Artes, 1354 Dança, 1252 Enfermagem, 1336 Med. Veterinária, 1292 Música, 1302 Nutrição,
 1361 Teatro, 1200 Politécnica, 1274 Arquitetura, 1369 Contábeis, 1348 Comunicação, 1193 Direito, 1245 Economia, 1316 Educação,
 1258 Farmácia, 1218 FFCH, 1175 Medicina, 1266 Odontologia, 1137 Biologia, 1308 ICI, 1167 ICS, 2435 Computação, 1120 Física,
@@ -611,13 +605,11 @@ validação de ponta a ponta mais abaixo. Assim, quando a UFBA publicar dados, t
 ### ⚠️ Encoding dos POSTs (vale pro projeto inteiro)
 O SIGAA lê os campos do form como **ISO-8859-1**. Testado na UFPB, ações de extensão com título "educação":
 - corpo em latin-1 → **131** resultados
-- corpo em UTF-8 (o que o `httpx`/`c.submit`/`c.clicar` mandam hoje) → **0** (chega "educaÃ§Ã£o")
+- corpo em UTF-8 → **0** (chega "educaÃ§Ã£o")
 - sem acento ("educacao") → **0** (a busca não ignora acento)
 
-Por isso `sigaa/services/consultas_publico.py` tem o `_ex2_enviar(c, page, form_id, extra, botao)`: monta `form_fields` + `urlencode(..., encoding="iso-8859-1")`
-e posta via `c.post(action, {}, content=corpo, headers={"Content-Type": "application/x-www-form-urlencoded; charset=ISO-8859-1"})`.
-**Sugestão pro core:** `SigaaClient.submit/clicar/post` codificarem o corpo em latin-1. Qualquer filtro de texto acentuado
-de outras áreas está quebrado hoje por causa disso.
+Por isso o `SigaaClient` (`submit`, `clicar`, `post`) codifica o corpo em latin-1. Campo que o navegador não mandaria
+(checkbox que vem marcado) sai com `c.submit(..., remover=(...))`.
 
 ### Bookmarkable × POST
 | tela | GET direto? |
@@ -689,7 +681,7 @@ tudo numa página só. Não há `max_paginas`.
 - **Nada encontrado:** "Não foram encontrados resultados para a busca com estes parâmetros."
 - **Resultado** (ref. UFRN): `table#tableLaboratoriosEncontrados` caption "Laboratórios Encontrados (N)", thead
   `Código | Nome | Unidade - Subunidade | Coordenador`, link `jsfcljs(form, {..., 'id':'186483611'})`. O link está no
-  **próprio form de busca**, por isso o clique também vai em latin-1.
+  **próprio form de busca**.
 - **Detalhe** (`view_laboratorio.jsf`): `table.formulario` caption "Dados do Laboratório", pares th/td; valores múltiplos continuam
   em linhas `<td></td><td>valor</td>` (Grupos de Pesquisa, Programas de Pós, Produções Científicas, Serviços). Seções: Identificação,
   Serviços (perguntas "Existe prestação..."/"Existe intenção...", cada uma seguida da sua lista "Serviços:"), Coordenação
@@ -846,7 +838,7 @@ Os ids de `unidade` (turmas e componentes), de `departamento` e do filtro de doc
 
 ### Frente extras1
 
-Todos em `services.py`, `async`, primeiro argumento `c: SigaaClient` (sem login). Textos livres vão sem acento (ver aviso).
+Todos em `services.py`, `async`, primeiro argumento `c: SigaaClient` (sem login).
 
 | função | retorno | rota sugerida |
 |---|---|---|

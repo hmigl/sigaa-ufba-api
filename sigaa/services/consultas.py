@@ -27,9 +27,8 @@ import asyncio
 import re
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
-from urllib.parse import urlencode, urljoin
 
-from sigaa.client import Page, SigaaClient, eh_portal, form_fields
+from sigaa.client import Page, SigaaClient, eh_portal
 from sigaa.errors import NaoEncontrado, NavegacaoInvalida
 from sigaa.models.consultas import (
     Calendario,
@@ -72,36 +71,6 @@ async def cliente_anonimo() -> AsyncIterator[SigaaClient]:
             yield c
         finally:
             await c.close()
-
-
-async def _submit(
-    c: SigaaClient,
-    page: Page,
-    form_id: str,
-    extra: dict[str, str] | None = None,
-    botao: tuple[str, str] | None = None,
-    remover: tuple[str, ...] = (),
-) -> Page:
-    """Como ``c.submit``, mas com o corpo em ISO-8859-1: o SIGAA decodifica o POST como latin-1 e o httpx
-    manda UTF-8 — sem isso, filtro com acento ('LÓGICA', 'JOSÉ') chega corrompido e a busca volta vazia.
-    ``remover``: campos que o navegador NÃO mandaria (ex.: um checkbox que vem marcado e o usuário desmarcou)."""
-    form = page.form(form_id)
-    if form is None:
-        raise NavegacaoInvalida(f"Formulário '{form_id}' não está na página.")
-    data = form_fields(form)
-    for k in remover:
-        data.pop(k, None)
-    if botao:
-        data[botao[0]] = botao[1]
-    if extra:
-        data.update({k: str(v) for k, v in extra.items()})
-    corpo = urlencode(list(data.items()), encoding="iso-8859-1", errors="xmlcharrefreplace").encode("ascii")
-    return await c.post(
-        urljoin(page.url, form.get("action") or page.url),
-        {},
-        content=corpo,
-        headers={"Content-Type": "application/x-www-form-urlencoded; charset=ISO-8859-1"},
-    )
 
 
 def _botao(page: Page, form_id: str, valor: str) -> tuple[str, str]:
@@ -192,7 +161,7 @@ async def buscar_cursos(c: SigaaClient, nivel: str = "G", nome: str | None = Non
     extra = {"busca:niveis": nivel, "paramBusca": "nome" if nome else "todos"}
     if nome:
         extra["busca:param1"] = nome
-    res = await _submit(c, page, "busca", extra, botao=_botao(page, "busca", "Buscar"))
+    res = await c.submit(page, "busca", extra, botao=_botao(page, "busca", "Buscar"))
     return await rodar(P.parse_busca_cursos, res.content)
 
 
@@ -244,7 +213,7 @@ async def buscar_componentes(
         extra |= {"formBusca:checkTipo": "on", "formBusca:tipos": str(tipo)}
     if modalidade:
         extra |= {"formBusca:checkModalidade": "on", "formBusca:modalidades": str(modalidade)}
-    res = await _submit(c, page, f, extra, botao=_botao(page, f, "Buscar"))
+    res = await c.submit(page, f, extra, botao=_botao(page, f, "Buscar"))
     return await rodar(P.parse_busca_componentes, res.content)
 
 
@@ -261,8 +230,8 @@ async def componente(c: SigaaClient, id_componente: int, completo: bool = False)
     campo = _campo_na_linha(busca, "formBusca", "formBusca:checkCodigo")
     if not campo:
         return comp
-    res = await _submit(
-        c, busca, "formBusca", {"formBusca:checkCodigo": "on", campo: comp.codigo}, botao=_botao(busca, "formBusca", "Buscar")
+    res = await c.submit(
+        busca, "formBusca", {"formBusca:checkCodigo": "on", campo: comp.codigo}, botao=_botao(busca, "formBusca", "Buscar")
     )
     alvo = next(
         (ln for ln in res.links_jsf() if ln.params.get("id") == str(id_componente) and "Relat" in (ln.element.get("title") or "")),
@@ -279,7 +248,7 @@ async def programa_componente(c: SigaaClient, codigo: str) -> str | None:
     Levanta ``NaoEncontrado`` com a mensagem do SIGAA quando não há programa."""
     busca = await c.menu("componenteCurricular.popularBuscaDiscente")
     campo = _campo_na_linha(busca, "formBusca", "formBusca:checkCodigo")
-    res = await _submit(c, busca, "formBusca", {"formBusca:checkCodigo": "on", campo or "": codigo.upper()}, botao=_botao(busca, "formBusca", "Buscar"))
+    res = await c.submit(busca, "formBusca", {"formBusca:checkCodigo": "on", campo or "": codigo.upper()}, botao=_botao(busca, "formBusca", "Buscar"))
     alvo = next((ln for ln in res.links_jsf() if "idComponente" in ln.params), None)
     if alvo is None:
         raise NaoEncontrado(f"Componente {codigo} não encontrado.")
@@ -304,12 +273,12 @@ async def _resultado_estruturas(c: SigaaClient, curso_id: int | None = None, cod
     if curso_id is not None:
         extra = {"busca:checkCurso": "on", "busca:curso": str(curso_id)}
         # o combo de curso dispara submit() pra carregar as matrizes; o Buscar vem depois
-        page = await _submit(c, page, "busca", extra)
+        page = await c.submit(page, "busca", extra)
     if codigo:
         extra |= {"busca:checkCodigo": "on", "busca:codigo": codigo.strip().upper()}
     if somente_ativas:
         extra["busca:somenteAtivas"] = "on"
-    return await _submit(c, page, "busca", extra, botao=_botao(page, "busca", "Buscar"))
+    return await c.submit(page, "busca", extra, botao=_botao(page, "busca", "Buscar"))
 
 
 async def buscar_estruturas(
@@ -456,7 +425,7 @@ async def _buscar_turmas_reusando(c: SigaaClient, e: dict[str, str]) -> Page:
     page = c.usar_pagina_guardada(chave)
     if page is not None:
         try:
-            res = await _submit(c, page, "form", e, botao=botao, remover=_checks(page))
+            res = await c.submit(page, "form", e, botao=botao, remover=_checks(page))
         except NavegacaoInvalida:
             res = None
         if res is None or not _tem_form_turmas(res):
@@ -464,7 +433,7 @@ async def _buscar_turmas_reusando(c: SigaaClient, e: dict[str, str]) -> Page:
             res = None
     if res is None:
         page = await c.menu("buscaTurmaBean.popularBuscaGeral")
-        res = await _submit(c, page, "form", e, botao=botao, remover=_checks(page))
+        res = await c.submit(page, "form", e, botao=botao, remover=_checks(page))
     if _tem_form_turmas(res):
         c.guardar_pagina(FORM_TURMAS, res)
         if padrao:
@@ -512,7 +481,7 @@ async def buscar_unidades(
         e["checkAtivo"] = "on"
         if radio is not None:
             e[radio["name"]] = "true" if ativa else "false"
-    res = await _submit(c, page, "formBuscaUnidade", e, botao=("btnBuscar", "Buscar"))
+    res = await c.submit(page, "formBuscaUnidade", e, botao=("btnBuscar", "Buscar"))
     unidades = await rodar(P.parse_busca_unidades, res.content)
     if ativa is not None:  # com o filtro, o SIGAA esconde a coluna "Ativa"
         for u in unidades:

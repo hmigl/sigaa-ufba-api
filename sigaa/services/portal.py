@@ -270,7 +270,7 @@ async def salas_livres(
     filtros = await rodar(P.parse_filtros_salas_livres, page.html)
     form = page.form("formularioDistribuicao")
     pref = "formularioDistribuicao:"
-    dados = form_fields(form)
+    extra: dict[str, str] = {}
     v_predio = _resolver(predio, filtros.predios)
     dia_num = None
     if dia is not None:
@@ -278,29 +278,25 @@ async def salas_livres(
         dia_num = _resolver(dia_num or str(dia), filtros.dias)
     v_turno = _resolver(turno, filtros.turnos, {"m": "1", "t": "2", "n": "3", "manha": "1", "tarde": "2", "noite": "3"})
     v_nivel = _resolver(nivel, filtros.niveis)
-    dados[pref + "selectNivelTurma"] = v_nivel or "G"
+    extra[pref + "selectNivelTurma"] = v_nivel or "G"
     if ano:
-        dados[pref + "inputAno"] = str(ano)
+        extra[pref + "inputAno"] = str(ano)
     if periodo:
-        dados[pref + "inputPeriodo"] = str(periodo)
+        extra[pref + "inputPeriodo"] = str(periodo)
     if dia_num:
-        dados[pref + "checkDiaSemana"] = "on"
-        dados[pref + "selectDiaSemana"] = dia_num
+        extra[pref + "checkDiaSemana"] = "on"
+        extra[pref + "selectDiaSemana"] = dia_num
     if v_turno:
-        dados[pref + "checkTurno"] = "on"
-        dados[pref + "selectTurno"] = v_turno
+        extra[pref + "checkTurno"] = "on"
+        extra[pref + "selectTurno"] = v_turno
     if v_predio:
-        dados[pref + "checkPredio"] = "on"
-        dados[pref + "selectPredio"] = v_predio
-    action = form.get("action") or page.url
+        extra[pref + "checkPredio"] = "on"
+        extra[pref + "selectPredio"] = v_predio
     # 1) AJAX do select de prédio (a4j: parâmetro = id do a4j:support, extraído do onchange)
     sel = form.find("select", attrs={"name": pref + "selectPredio"})
     m = re.search(r"'parameters':\{'([^']+)'", (sel.get("onchange") if sel is not None else "") or "")
     if v_predio and m:
-        aj = dict(dados)
-        aj["AJAXREQUEST"] = "_viewRoot"
-        aj[m.group(1)] = m.group(1)
-        await c.post(action, aj)
+        await c.submit(page, "formularioDistribuicao", {**extra, "AJAXREQUEST": "_viewRoot", m.group(1): m.group(1)})
     # 2) Gerar Relatório
     botao = next(
         (i for i in form.find_all("input", attrs={"type": "submit"}) if "gerar" in (i.get("value") or "").lower()),
@@ -308,12 +304,12 @@ async def salas_livres(
     )
     if botao is None:
         raise NavegacaoInvalida("Botão 'Gerar Relatório' não encontrado.")
-    dados[botao["name"]] = botao["value"]
-    res = await c.post(action, dados)
+    res = await c.submit(page, "formularioDistribuicao", extra, botao=(botao["name"], botao["value"]))
     rel = await rodar(P.parse_salas_livres, res.html)
     if not rel.salas and not P.resultado_salas_vazio(res.html) and res.form("formularioDistribuicao") is not None:
         erro = res.soup.select_one(".erros, #painel-erros")
         raise NavegacaoInvalida(erro.get_text(" ", strip=True) if erro else "O SIGAA não gerou o relatório.")
+    enviados = form_fields(form) | extra  # ano/período: o pedido ou o que o form já trazia
     rel.filtros = {
         k: v
         for k, v in {
@@ -321,7 +317,7 @@ async def salas_livres(
             "dia": next((o.rotulo for o in filtros.dias if o.valor == dia_num), None),
             "turno": next((o.rotulo for o in filtros.turnos if o.valor == v_turno), None),
             "nivel": next((o.rotulo for o in filtros.niveis if o.valor == (v_nivel or "G")), None),
-            "ano_periodo": f"{dados.get(pref + 'inputAno')}.{dados.get(pref + 'inputPeriodo')}",
+            "ano_periodo": f"{enviados.get(pref + 'inputAno')}.{enviados.get(pref + 'inputPeriodo')}",
         }.items()
         if v
     }

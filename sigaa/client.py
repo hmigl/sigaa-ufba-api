@@ -442,7 +442,7 @@ def _ssl_ctx() -> Any:
     return _SSL
 
 
-def _plano_submit(html: str, url: str, form_id: str, extra: dict | None, botao) -> tuple[str, dict]:
+def _plano_submit(html: str, url: str, form_id: str, extra: dict | None, botao, remover: tuple[str, ...] = ()) -> tuple[str, dict]:
     """(url do action, campos) de um submit — puro, roda no pool de CPU (``sigaa.cpu``)."""
     page = Page(url=url, status=200, content=b"", content_type="text/html", _html=html)
     rapido = _campos_lxml(page, form_id)
@@ -453,6 +453,8 @@ def _plano_submit(html: str, url: str, form_id: str, extra: dict | None, botao) 
         if form is None:
             raise NavegacaoInvalida(f"Formulário '{form_id}' não está na página.")
         action, data = form.get("action") or "", form_fields(form)
+    for nome in remover:
+        data.pop(nome, None)
     if botao:
         nome, valor = (botao, botao) if isinstance(botao, str) else botao
         data[nome] = valor
@@ -792,11 +794,14 @@ class SigaaClient:
         form_id: str,
         extra: dict[str, str] | None = None,
         botao: str | tuple[str, str] | None = None,
+        remover: tuple[str, ...] = (),
     ) -> Page:
-        """Submete um formulário da página (com o ViewState dela)."""
+        """Submete um formulário da página (com o ViewState dela). ``remover``: campos que o navegador NÃO
+        mandaria (ex.: um checkbox que vem marcado e o usuário desmarcou); saem antes de entrarem ``botao``
+        e ``extra``, então um campo removido que também está em ``extra`` vai com o valor de ``extra``."""
         from .cpu import rodar
 
-        url, data = await rodar(_plano_submit, page.html, page.url, form_id, extra, botao)
+        url, data = await rodar(_plano_submit, page.html, page.url, form_id, extra, botao, remover)
         return await self.post(url, data)
 
     async def clicar(self, page: Page, alvo: str | JsfLink, extra: dict[str, str] | None = None) -> Page:
