@@ -15,7 +15,7 @@ Comportamento:
   atualiza em segundo plano;
 * ``?fresco=true``, ``Cache-Control: no-cache`` ou ``Pragma: no-cache`` → ``X-Cache: BYPASS``:
   vai ao SIGAA e atualiza o cache (``no-store`` = não grava a resposta). No cache de serviço (L2) a rota
-  compartilhada renova tudo o que lê; a do aluno, só o que muda rápido (:data:`RENOVAR_NO_ALUNO`);
+  compartilhada renova tudo o que lê; a do aluno e o histórico em lote, só o que muda rápido (:data:`RENOVAR_RAPIDO`);
 * *singleflight*: N pedidos iguais simultâneos = 1 navegação no SIGAA;
 * ``ETag`` + ``If-None-Match`` → 304; gzip quando o cliente aceita (comprimido UMA vez por entrada);
   ``Age`` e ``X-Cache-Gerado-Em`` dizem a idade do dado (na rota compartilhada, contada de quando ele saiu do
@@ -55,9 +55,10 @@ log = logging.getLogger("sigaa_api.cache")
 
 PUBLICO, COMPARTILHADO, ALUNO = "publico", "compartilhado", "aluno"
 M, H, D = 60.0, 3600.0, 86400.0
-#: ``?fresco=true`` numa rota do ALUNO renova no L2 só o que o serviço declarou com TTL até este (as vagas da oferta).
-#: Renovar também estrutura e pré-requisitos levaria o planejamento de ~3 s pra ~25 s sem mudar a resposta
-RENOVAR_NO_ALUNO = 10 * M
+#: numa rota que junta MUITAS entradas do L2, ``?fresco=true`` renova só o que o serviço declarou com TTL até este (as
+#: vagas da oferta). Renovar tudo levaria o planejamento de ~3 s pra ~25 s, e um pedido do histórico em lote valeria
+#: até 80 buscas no SIGAA contando como 1 no teto por minuto
+RENOVAR_RAPIDO = 10 * M
 MAX_ENTRADA = 8 * 1024 * 1024  # resposta maior que isso é servida, mas não guardada
 
 
@@ -66,19 +67,20 @@ class Politica:
     escopo: str | None  # None = não cacheia
     ttl: float = 0.0
     swr: float = 0.0
+    renovar: float = RENOVAR_RAPIDO  # ``?fresco=true`` renova as entradas do L2 com TTL até este
 
 
 NAO = Politica(None)
 Regra = Politica | Callable[[dict[str, str]], Politica]
 
 
-def _do_servico(fn: Callable[..., Any], *, swr: float) -> Politica:
+def _do_servico(fn: Callable[..., Any], *, swr: float, renovar: float = math.inf) -> Politica:
     """COMPARTILHADO com o TTL que o serviço declarou (``@compartilhado``). A rota só é compartilhada se a função que
     ela chama for: apontar pra uma não declarada falha aqui, no import."""
     decl = getattr(fn, "compartilhada", None)
     if decl is None:
         raise TypeError(f"{fn.__name__} não é @compartilhado: a resposta pode depender do aluno")
-    return Politica(COMPARTILHADO, decl.ttl, swr)
+    return Politica(COMPARTILHADO, decl.ttl, swr, renovar)
 
 
 def _calendario(q: dict[str, str]) -> Politica:
@@ -110,7 +112,8 @@ REGRAS: list[tuple[re.Pattern[str], Regra]] = [
         (r"^/v1/consultas/estruturas/[^/]+/declaracao", Politica(ALUNO, 1 * H, 1 * H)),  # documento emitido
         (r"^/v1/consultas/turmas/filtros$", _do_servico(consultas.opcoes_turmas, swr=7 * D)),
         # histórico de oferta: período fechado não muda; o TTL só limita o atraso de oferta nova (SWR longo)
-        (r"^/v1/consultas/turmas/historico(/lote)?$", _do_servico(oferta.turmas_do_componente, swr=7 * D)),
+        (r"^/v1/consultas/turmas/historico$", _do_servico(oferta.turmas_do_componente, swr=7 * D)),
+        (r"^/v1/consultas/turmas/historico/lote$", _do_servico(oferta.turmas_do_componente, swr=7 * D, renovar=RENOVAR_RAPIDO)),
         (r"^/v1/consultas/turmas/[^/]+/processamento$", _do_servico(consultas.processamento_turma, swr=30 * M)),
         (r"^/v1/consultas/turmas/[^/]+$", _do_servico(consultas.turma, swr=30 * M)),  # vagas/solicitações
         (r"^/v1/consultas/turmas$", _do_servico(consultas.buscar_turmas, swr=1 * H)),
@@ -379,7 +382,7 @@ class CacheHTTP:
         inicio = time.time()
         compartilhada = pol.escopo == COMPARTILHADO
         try:
-            with leitura(0.0 if not forcar else math.inf if compartilhada else RENOVAR_NO_ALUNO) as lida:
+            with leitura(pol.renovar if forcar else 0.0) as lida:
                 cap = await self._executar(scope, receive)
             hs = [(k.decode("latin-1").lower(), v.decode("latin-1")) for k, v in cap.headers]
             if cap.status == 200 and len(cap.corpo) <= MAX_ENTRADA and not any(k == "set-cookie" for k, _ in hs):

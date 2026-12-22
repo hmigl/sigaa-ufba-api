@@ -91,11 +91,15 @@ O que acontece no L2 depende da rota:
 | rota | o que `?fresco=true` renova no L2 |
 |---|---|
 | compartilhada (`/v1/consultas/*`, `/v1/calendario?ano&periodo`) | tudo o que ela lê |
-| do aluno (`/v1/planejamento/*`, `/v1/grade-curricular`...) | só o que o serviço declarou com TTL de até 10 min (`RENOVAR_NO_ALUNO`): a oferta, com as vagas |
+| do aluno (`/v1/planejamento/*`, `/v1/grade-curricular`...) | só o que o serviço declarou com TTL de até 10 min (`RENOVAR_RAPIDO`): a oferta, com as vagas |
+| `/v1/consultas/turmas/historico/lote` | nada (o histórico tem TTL de 6 h): só busca os componentes que faltam no L2 |
 
 Por isso o planejamento forçado traz vagas novas, mas estrutura, pré-requisitos e histórico de oferta podem continuar
 vindo do L2 (até 24 h). Renovar tudo levaria a rota de ~3 s pra ~25 s. Pra renovar um deles, force a consulta
 dele (ex.: `/v1/consultas/componentes/{id}?fresco=true`): o planejamento passa a usar o valor novo.
+
+No lote, um pedido forçado valeria até 40 buscas no SIGAA (80 com `curso`) e contaria como 1 no teto por minuto. O
+`Age` da resposta diz a idade real, e `/v1/consultas/turmas/historico?...&fresco=true` renova um componente por vez.
 
 O teto `SIGAA_API_MAX_FRESCO_POR_MIN` vale pras duas camadas: passou dele, o pedido é normal e lê o L1 e o L2.
 

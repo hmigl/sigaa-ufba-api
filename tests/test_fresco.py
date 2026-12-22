@@ -17,6 +17,7 @@ from tests.test_cache import A, B, _cli, limpo  # noqa: F401
 pytestmark = pytest.mark.asyncio
 
 VAGAS, ESTRUTURA = "/v1/consultas/turmas", "/v1/consultas/estruturas/7"
+HISTORICO, LOTE = "/v1/consultas/turmas/historico", "/v1/consultas/turmas/historico/lote"
 PLANO = "/v1/planejamento/matricula"
 
 
@@ -43,6 +44,18 @@ def _app(ch: dict[str, int]) -> FastAPI:
     @app.get(ESTRUTURA)
     async def r_estrutura(sess: SessaoAtual):
         return {"estrutura": await estrutura(cliente)}
+
+    @compartilhado(6 * 3600)
+    async def historico(c, codigo: str) -> int:
+        return conta(codigo)
+
+    @app.get(HISTORICO)
+    async def r_historico(sess: SessaoAtual, componente: str):
+        return await historico(cliente, componente)
+
+    @app.get(LOTE)
+    async def r_lote(sess: SessaoAtual, componentes: str):
+        return await asyncio.gather(*(historico(cliente, x) for x in componentes.split(",")))
 
     @app.get(PLANO)
     async def r_plano(sess: SessaoAtual):
@@ -77,6 +90,20 @@ async def test_fresco_na_composta_renova_so_o_que_muda_rapido():
         assert (await c.get(PLANO, headers=A)).json() == {"vagas": 1, "estrutura": 1}
         r = await c.get(f"{PLANO}?fresco=true", headers=A)
         assert r.headers["x-cache"] == "BYPASS" and r.json() == {"vagas": 2, "estrutura": 1}
+
+
+async def test_fresco_no_lote_nao_refaz_cada_componente():
+    """Um pedido forçado do lote valia até 80 buscas no SIGAA e contava como 1 no teto por minuto."""
+    ch: dict[str, int] = {}
+    async with _cli(_app(ch)) as c:
+        await c.get(f"{LOTE}?componentes=A,B", headers=A)
+        _envelhecer(400)
+        r = await c.get(f"{LOTE}?componentes=A,B,C&fresco=true", headers=A)
+        assert r.json() == [1, 1, 1] and ch == {"A": 1, "B": 1, "C": 1}  # só o que faltava
+        assert int(r.headers["age"]) >= 400  # e a idade não finge que é novo
+        r = await c.get(f"{HISTORICO}?componente=A&fresco=true", headers=A)  # um de cada vez: renova
+        assert r.json() == 2
+        assert (await c.get(f"{LOTE}?componentes=A,B&fresco=true", headers=A)).json() == [2, 1]
 
 
 async def test_passou_do_teto_de_fresco_nao_fura_o_l2():
