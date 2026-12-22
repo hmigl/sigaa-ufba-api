@@ -11,6 +11,9 @@ e o `api_instancia.sh` recusa `sigaa_url` que não seja `http://127.0.0.1:<porta
 | `api_instancia.sh` | sobe/para a API de **qualquer** worktree, em background, com PID gravado |
 | `bench.py` | o bench: latência fria × quente por rota + carga (N alunos × C conexões) |
 | `turmas_real.py` | **exceção: SIGAA REAL**, 1 login, em série: consulta de turmas, abrir o form × buscar (issue #6; resultado em `resultados/turmas_real.md`) |
+| `publico_real.py` | **exceção: SIGAA REAL**, sem login, em série: buscas públicas com e sem acento, detalhes e formulários (issue #8) |
+| `logado_real.py` | **exceção: SIGAA REAL**, com login, em série: telas reaproveitadas, relogin, API e `?fresco=true` (issues #8 a #13); saída sem dado pessoal |
+| `roteiro.py` | o que os dois roteiros acima dividem: passos, placar e código de saída |
 
 ## Rodada típica (≈ 2 min no `--rapido`)
 
