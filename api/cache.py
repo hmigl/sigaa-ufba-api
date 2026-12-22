@@ -28,7 +28,6 @@ Só respostas 200 sem ``Set-Cookie`` entram no cache. Erros (401, 502...) passam
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
 import re
@@ -41,8 +40,10 @@ from urllib.parse import parse_qsl, urlencode
 from fastapi import APIRouter
 
 from sigaa.pool import prioridade_baixa
-from sigaa.cache import Entrada, cache
+from sigaa.services import consultas, oferta
 
+from .autorizacao import BasicMalformado, ler
+from .cache_dados import Resposta, cache
 from .config import config
 from .deps import SessaoAtual
 
@@ -64,10 +65,20 @@ NAO = Politica(None)
 Regra = Politica | Callable[[dict[str, str]], Politica]
 
 
+def _do_servico(fn: Callable[..., Any], *, swr: float) -> Politica:
+    """COMPARTILHADO com o TTL que o serviço declarou (``@compartilhado``). A rota só é compartilhada se a função que
+    ela chama for: apontar pra uma não declarada falha aqui, no import."""
+    decl = getattr(fn, "compartilhada", None)
+    if decl is None:
+        raise TypeError(f"{fn.__name__} não é @compartilhado: a resposta pode depender do aluno")
+    return Politica(COMPARTILHADO, decl.ttl, swr)
+
+
 def _calendario(q: dict[str, str]) -> Politica:
     # sem ano/período o SIGAA usa o semestre ATUAL do aluno → por aluno; com eles é o mesmo pra todos
-    if q.get("id") or (q.get("ano") and q.get("periodo")):
-        return Politica(COMPARTILHADO, 24 * H, 7 * D)
+    args = {"ano": q.get("ano"), "periodo": q.get("periodo"), "id_calendario": q.get("id")}
+    if consultas.calendario.compartilhada.vale(args):
+        return _do_servico(consultas.calendario, swr=7 * D)
     return Politica(ALUNO, 6 * H, 7 * D)
 
 
@@ -90,14 +101,22 @@ REGRAS: list[tuple[re.Pattern[str], Regra]] = [
         # /v1/consultas cai no padrão POR ALUNO. Segmento de id é [^/]+ e não \d+: a rota aceita
         # "+5", "5.0", " 5" e "5_0" como 5 — com \d+ a declaração escapava pra regra compartilhada.
         (r"^/v1/consultas/estruturas/[^/]+/declaracao", Politica(ALUNO, 1 * H, 1 * H)),  # documento emitido
-        (r"^/v1/consultas/turmas/filtros$", Politica(COMPARTILHADO, 24 * H, 7 * D)),
+        (r"^/v1/consultas/turmas/filtros$", _do_servico(consultas.opcoes_turmas, swr=7 * D)),
         # histórico de oferta: período fechado não muda; o TTL só limita o atraso de oferta nova (SWR longo)
-        (r"^/v1/consultas/turmas/historico(/lote)?$", Politica(COMPARTILHADO, 6 * H, 7 * D)),
-        (r"^/v1/consultas/turmas/[^/]+(/processamento)?$", Politica(COMPARTILHADO, 5 * M, 30 * M)),  # vagas/solicitações
-        (r"^/v1/consultas/turmas$", Politica(COMPARTILHADO, 10 * M, 1 * H)),
-        (r"^/v1/consultas/(cursos|cursos/ids|componentes|componentes/[^/]+|estruturas|estruturas/[^/]+|unidades|unidades/tipos)$",
-         Politica(COMPARTILHADO, 24 * H, 7 * D)),
-        (r"^/v1/calendario/lista$", Politica(COMPARTILHADO, 24 * H, 7 * D)),
+        (r"^/v1/consultas/turmas/historico(/lote)?$", _do_servico(oferta.turmas_do_componente, swr=7 * D)),
+        (r"^/v1/consultas/turmas/[^/]+/processamento$", _do_servico(consultas.processamento_turma, swr=30 * M)),
+        (r"^/v1/consultas/turmas/[^/]+$", _do_servico(consultas.turma, swr=30 * M)),  # vagas/solicitações
+        (r"^/v1/consultas/turmas$", _do_servico(consultas.buscar_turmas, swr=1 * H)),
+        (r"^/v1/consultas/cursos$", _do_servico(consultas.buscar_cursos, swr=7 * D)),
+        (r"^/v1/consultas/cursos/ids$", _do_servico(consultas.cursos_com_id, swr=7 * D)),
+        (r"^/v1/consultas/componentes$", _do_servico(consultas.buscar_componentes, swr=7 * D)),
+        (r"^/v1/consultas/componentes/filtros$", _do_servico(consultas.opcoes_componentes, swr=7 * D)),
+        (r"^/v1/consultas/componentes/[^/]+$", _do_servico(consultas.componente, swr=7 * D)),
+        (r"^/v1/consultas/estruturas$", _do_servico(consultas.buscar_estruturas, swr=7 * D)),
+        (r"^/v1/consultas/estruturas/[^/]+$", _do_servico(consultas.estrutura, swr=7 * D)),
+        (r"^/v1/consultas/unidades$", _do_servico(consultas.buscar_unidades, swr=7 * D)),
+        (r"^/v1/consultas/unidades/tipos$", _do_servico(consultas.tipos_unidade, swr=7 * D)),
+        (r"^/v1/calendario/lista$", _do_servico(consultas.listar_calendarios, swr=7 * D)),
         (r"^/v1/calendario$", _calendario),
         # ---- por aluno
         (r"^/v1/(me/foto|foto)", Politica(ALUNO, 1 * D, 7 * D)),
@@ -141,18 +160,14 @@ async def identificar(headers: dict[str, str], *, tocar: bool = True) -> str | N
     ociosa). ``tocar=True`` conta como uso da sessão (o HIT mantém o token vivo como a rota manteria)."""
     from . import sessions as S
 
-    esquema, _, valor = (headers.get("authorization") or "").partition(" ")
-    esquema, valor = esquema.lower(), valor.strip()
-    if not valor:
-        return None
-    ger = S.gerenciador
-    if esquema == "bearer":
-        sess = await ger.obter(valor) if tocar else ger.espiar(valor)  # espiar: valida também a ociosidade
+    auth, ger = ler(headers.get("authorization")), S.gerenciador
+    if auth.token:
+        sess = await ger.obter(auth.token) if tocar else ger.espiar(auth.token)  # espiar: valida também a ociosidade
         return getattr(sess, "usuario_hash", None)
-    if esquema == "basic":
+    if auth.basic:
         try:
-            usuario, _, senha = base64.b64decode(valor).decode("utf-8").partition(":")
-        except Exception:  # noqa: BLE001
+            usuario, senha = auth.credencial()
+        except BasicMalformado:
             return None
         sess = ger.espiar_basic(usuario, senha)  # só se a senha já foi validada (chave = HMAC do processo)
         if sess is not None and tocar:
@@ -165,10 +180,8 @@ def _dono_do_token(headers: dict[str, str]) -> str | None:
     """Dono do Bearer mesmo vencido/ocioso (só pro logout: quem tem o token prova que é o dono)."""
     from . import sessions as S
 
-    esquema, _, valor = (headers.get("authorization") or "").partition(" ")
-    if esquema.lower() != "bearer" or not valor.strip():
-        return None
-    return getattr(S.gerenciador._sessoes.get(S._hash(valor.strip())), "usuario_hash", None)
+    token = ler(headers.get("authorization")).token
+    return S.gerenciador.dono(token) if token else None
 
 
 # ----------------------------------------------------------------------- ASGI
@@ -351,7 +364,7 @@ class CacheHTTP:
         await self.app(scope, receive, capturar)
         return Capturada(inicio.get("status", 500), list(inicio.get("headers", [])), b"".join(partes))
 
-    async def _buscar(self, scope, receive, chave: str, pol: Politica, *, gravar: bool = True, f: asyncio.Future | None = None) -> tuple[Capturada, Entrada | None]:
+    async def _buscar(self, scope, receive, chave: str, pol: Politica, *, gravar: bool = True, f: asyncio.Future | None = None) -> tuple[Capturada, Resposta | None]:
         """Roda a rota de verdade (o SIGAA) como LÍDER do singleflight e grava se der 200."""
         f = f or cache.sf.iniciar(chave)
         e = None
@@ -360,7 +373,7 @@ class CacheHTTP:
             cap = await self._executar(scope, receive)
             hs = [(k.decode("latin-1").lower(), v.decode("latin-1")) for k, v in cap.headers]
             if cap.status == 200 and len(cap.corpo) <= MAX_ENTRADA and not any(k == "set-cookie" for k, _ in hs):
-                e = Entrada(
+                e = Resposta(
                     corpo=cap.corpo, criado=time.time(), ttl=pol.ttl, swr=pol.swr,
                     headers=[(k, v) for k, v in hs if k in _GUARDAR], sensivel=pol.escopo == ALUNO,
                 )
@@ -403,7 +416,7 @@ class CacheHTTP:
         self._tarefa(rodar(), chave, voo)
 
     # ----------------------------------------------------------------- resposta
-    async def _responder(self, send, e: Entrada, estado: str, h: dict[str, str], pol: Politica, extra: list | None = None) -> None:
+    async def _responder(self, send, e: Resposta, estado: str, h: dict[str, str], pol: Politica, extra: list | None = None) -> None:
         agora = time.time()
         idade = int(e.idade(agora))
         resta = max(0, int(e.ttl - idade))

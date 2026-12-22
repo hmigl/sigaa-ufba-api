@@ -1,4 +1,4 @@
-"""Isolamento entre alunos no backend Redis e no segredo do cache (``sigaa/cache.py``).
+"""Isolamento entre alunos no backend Redis e no segredo do cache (``sigaa/cache.py``, ``api/cache_dados.py``).
 
 Sem servidor Redis: um Redis FALSO em memória (get/set/delete/scan_iter) entra no lugar do
 ``redis.asyncio`` — o que se testa é o que o backend grava e o que ele aceita de volta."""
@@ -13,6 +13,7 @@ import types
 
 import pytest
 
+from api import cache_dados as CD
 from sigaa import cache as SC
 
 pytestmark = pytest.mark.asyncio
@@ -52,17 +53,21 @@ def redis_falso(monkeypatch):
     return servidor
 
 
-def _entrada(corpo: bytes, sensivel: bool) -> SC.Entrada:
-    return SC.Entrada(corpo=corpo, criado=time.time(), ttl=60, sensivel=sensivel, headers=[("content-type", "application/json")])
+def _redis(url: str, **kw) -> SC.Redis:
+    return SC.Redis(url, tipo=CD.Resposta, **kw)  # como a API monta
+
+
+def _entrada(corpo: bytes, sensivel: bool) -> CD.Resposta:
+    return CD.Resposta(corpo=corpo, criado=time.time(), ttl=60, sensivel=sensivel, headers=[("content-type", "application/json")])
 
 
 async def test_valor_cifrado_de_um_aluno_copiado_pra_chave_de_outro_e_recusado(redis_falso):
     """ISO-02: a cifra não amarrava a chave — quem escreve no Redis copiava o valor do aluno A pra
     chave do aluno B e o B recebia o histórico do A (decifrava normal)."""
-    w1 = SC.Redis("redis://127.0.0.1:6379/0", segredo=b"s" * 32, prefixo="t:")
+    w1 = _redis("redis://127.0.0.1:6379/0", segredo=b"s" * 32, prefixo="t:")
     await w1.gravar("u:AAAA:/v1/historico?", _entrada(b'{"nome":"ALUNO A FICTICIO"}', True))
     redis_falso.d[b"t:u:BBBB:/v1/historico?"] = redis_falso.d[b"t:u:AAAA:/v1/historico?"]
-    w2 = SC.Redis("redis://127.0.0.1:6379/0", segredo=b"s" * 32, prefixo="t:")  # outro worker, L0 vazio
+    w2 = _redis("redis://127.0.0.1:6379/0", segredo=b"s" * 32, prefixo="t:")  # outro worker, L0 vazio
     assert await w2.obter("u:BBBB:/v1/historico?") is None, "o aluno B recebeu o dado cifrado do aluno A"
     assert (await w2.obter("u:AAAA:/v1/historico?")).corpo == b'{"nome":"ALUNO A FICTICIO"}'
 
@@ -70,7 +75,7 @@ async def test_valor_cifrado_de_um_aluno_copiado_pra_chave_de_outro_e_recusado(r
 async def test_texto_claro_numa_chave_de_aluno_e_recusado(redis_falso):
     """ISO-02: o backend aceitava ``P`` (texto claro) em chave de aluno — dado injetado no Redis
     aparecia como se fosse do aluno."""
-    w = SC.Redis("redis://127.0.0.1:6379/0", segredo=b"s" * 32, prefixo="t:")
+    w = _redis("redis://127.0.0.1:6379/0", segredo=b"s" * 32, prefixo="t:")
     redis_falso.d[b"t:u:BBBB:/v1/me?"] = b"P" + _entrada(b'{"nome":"INJETADO"}', True).para_bytes()
     assert await w.obter("u:BBBB:/v1/me?") is None
     redis_falso.d[b"t:c:/v1/consultas/cursos?"] = b"P" + _entrada(b'{"ok":1}', False).para_bytes()
@@ -78,18 +83,18 @@ async def test_texto_claro_numa_chave_de_aluno_e_recusado(redis_falso):
 
 
 async def test_sem_segredo_dado_de_aluno_nunca_vai_pro_redis(redis_falso):
-    w = SC.Redis("redis://127.0.0.1:6379/0", segredo=None, prefixo="t:")
+    w = _redis("redis://127.0.0.1:6379/0", segredo=None, prefixo="t:")
     await w.gravar("u:AAAA:/v1/historico?", _entrada(b'{"nome":"ALUNO A FICTICIO"}', True))
     await w.gravar("c:/v1/consultas/cursos?", _entrada(b'{"ok":1}', False))
     assert b"t:u:AAAA:/v1/historico?" not in redis_falso.d
     assert redis_falso.d[b"t:c:/v1/consultas/cursos?"][:1] == b"P"
     assert (await w.obter("u:AAAA:/v1/historico?")).corpo == b'{"nome":"ALUNO A FICTICIO"}'  # na memória local
-    w2 = SC.Redis("redis://127.0.0.1:6379/0", segredo=None, prefixo="t:")
+    w2 = _redis("redis://127.0.0.1:6379/0", segredo=None, prefixo="t:")
     assert await w2.obter("u:AAAA:/v1/historico?") is None  # outro worker não vê
 
 
 async def test_cifrado_nao_tem_o_dado_em_claro_e_limpar_aluno_apaga_tudo(redis_falso):
-    w = SC.Redis("redis://127.0.0.1:6379/0", segredo=b"s" * 32, prefixo="t:")
+    w = _redis("redis://127.0.0.1:6379/0", segredo=b"s" * 32, prefixo="t:")
     await w.gravar("u:AAAA:/v1/historico?", _entrada(b'{"nome":"ALUNO A FICTICIO"}', True))
     await w.gravar("u:BBBB:/v1/historico?", _entrada(b'{"nome":"ALUNO B FICTICIO"}', True))
     assert all(b"FICTICIO" not in v for v in redis_falso.d.values())
@@ -103,18 +108,18 @@ async def test_cifrado_nao_tem_o_dado_em_claro_e_limpar_aluno_apaga_tudo(redis_f
 async def test_segredo_curto_e_recusado(monkeypatch, caplog):
     """ISO-03: segredo de 8 caracteres virava a chave do HMAC e da cifra — com uma cópia do Redis dá
     pra testar segredos fracos offline e, achado, identificar e decifrar o dado de cada aluno."""
-    monkeypatch.setattr(SC.config, "CACHE_SEGREDO", "curto123")
+    monkeypatch.setattr(CD.config, "CACHE_SEGREDO", "curto123")
     with caplog.at_level(logging.WARNING, "sigaa_api.cache"):
-        c = SC.Cache()
+        c = CD.CacheAPI()
     assert c.segredo_configurado is False
     assert "IGNORADO" in caplog.text
 
 
 async def test_segredo_medio_avisa_e_passa_por_kdf(monkeypatch, caplog):
     seg = "segredo-de-vinte-chars"
-    monkeypatch.setattr(SC.config, "CACHE_SEGREDO", seg)
+    monkeypatch.setattr(CD.config, "CACHE_SEGREDO", seg)
     with caplog.at_level(logging.WARNING, "sigaa_api.cache"):
-        c1, c2 = SC.Cache(), SC.Cache()
+        c1, c2 = CD.CacheAPI(), CD.CacheAPI()
     assert c1.segredo_configurado and "curto" in caplog.text
     assert c1.segredo != seg.encode() and seg.encode() not in c1.segredo  # nunca o segredo cru como chave
     assert c1.aluno("aluno-a") == c2.aluno("aluno-a")  # determinístico: todos os workers concordam
@@ -122,27 +127,27 @@ async def test_segredo_medio_avisa_e_passa_por_kdf(monkeypatch, caplog):
 
 
 async def test_sem_segredo_hmac_aleatorio_por_processo(monkeypatch):
-    monkeypatch.setattr(SC.config, "CACHE_SEGREDO", "")
-    assert SC.Cache().aluno("aluno-a") != SC.Cache().aluno("aluno-a")
+    monkeypatch.setattr(CD.config, "CACHE_SEGREDO", "")
+    assert CD.CacheAPI().aluno("aluno-a") != CD.CacheAPI().aluno("aluno-a")
 
 
 async def test_avisos_de_redis_sem_tls_sem_senha_sem_segredo(monkeypatch, caplog, redis_falso):
-    monkeypatch.setattr(SC.config, "CACHE_SEGREDO", "")
-    monkeypatch.setattr(SC.config, "CACHE_URL", "redis://10.0.0.5:6379/0")
+    monkeypatch.setattr(CD.config, "CACHE_SEGREDO", "")
+    monkeypatch.setattr(CD.config, "CACHE_URL", "redis://10.0.0.5:6379/0")
     with caplog.at_level(logging.WARNING, "sigaa_api.cache"):
-        c = SC.Cache()
+        c = CD.CacheAPI()
     assert c.backend.nome == "redis"
     assert "rediss://" in caplog.text and "sem senha" in caplog.text and "memória deste processo" in caplog.text
     caplog.clear()
-    monkeypatch.setattr(SC.config, "CACHE_SEGREDO", "x" * 40)
-    monkeypatch.setattr(SC.config, "CACHE_URL", "rediss://:senha-ficticia@redis.exemplo:6380/0")
+    monkeypatch.setattr(CD.config, "CACHE_SEGREDO", "x" * 40)
+    monkeypatch.setattr(CD.config, "CACHE_URL", "rediss://:senha-ficticia@redis.exemplo:6380/0")
     with caplog.at_level(logging.WARNING, "sigaa_api.cache"):
-        SC.Cache()
+        CD.CacheAPI()
     assert caplog.text == ""
 
 
 async def test_pode_gravar_respeita_a_limpeza_do_aluno():
-    c = SC.cache
+    c = CD.cache
     uh = "aluno-fict-" + str(time.time())
     chave = f"u:{c.aluno(uh)}:/v1/me?"
     antes = time.time()

@@ -101,6 +101,7 @@ class PoolSigaa:
     def _adotar(self, s: SigaaClient) -> None:
         s.compartilhado = self.compartilhado
         s.credencial = self.credencial
+        s.cache = self.principal.cache
         s.pool = self
         self.sessoes.append(s)
 
@@ -154,6 +155,7 @@ class PoolSigaa:
         s = self._fabrica()
         s.compartilhado = self.compartilhado
         s.credencial = self.credencial
+        s.cache = self.principal.cache
         s.user_agent = self.principal.user_agent  # o SIGAA vê o mesmo cliente em todas as sessões do aluno
         s.ao_responder = self.principal.ao_responder
         try:

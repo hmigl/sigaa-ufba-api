@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 
+from sigaa.cache import compartilhado
 from sigaa.client import Page, SigaaClient, eh_portal
 from sigaa.errors import NaoEncontrado, NavegacaoInvalida
 from sigaa.models.consultas import (
@@ -45,6 +46,9 @@ from sigaa.models.consultas import (
 )
 from sigaa.parsers import consultas as P
 from ..cpu import rodar
+
+#: por quanto tempo vale a resposta de cada consulta pública (``@compartilhado``)
+MINUTO, DIA = 60.0, 86400.0
 
 # --------------------------------------------------------------- utilidades
 
@@ -85,6 +89,7 @@ def _sem_resultado(page: Page) -> bool:
 # =============================================================== calendário
 
 
+@compartilhado(DIA)
 async def listar_calendarios(c: SigaaClient) -> list[CalendarioResumo]:
     """Todos os calendários acadêmicos (1969.1 → próximo período), geral e EAD."""
     page = await c.menu("calendario.iniciarBusca")
@@ -97,6 +102,12 @@ def _semestre_atual(page: Page) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+def _calendario_publico(a: dict) -> bool:
+    """Sem ano/período nem id, o SIGAA mostra o do semestre atual DO ALUNO."""
+    return bool(a["id_calendario"] or (a["ano"] and a["periodo"]))
+
+
+@compartilhado(DIA, quando=_calendario_publico)
 async def calendario(
     c: SigaaClient,
     ano: int | None = None,
@@ -131,6 +142,7 @@ async def calendario(
 # =================================================================== cursos
 
 
+@compartilhado(DIA)
 async def buscar_cursos(c: SigaaClient, nivel: str = "G", nome: str | None = None) -> list[CursoConsulta]:
     """'Consulta geral de cursos'. ``nivel``: G=graduação, L=lato, S=stricto, E=mestrado, D=doutorado..."""
     page = await c.menu("curso.popularBuscaGeral")
@@ -141,6 +153,7 @@ async def buscar_cursos(c: SigaaClient, nivel: str = "G", nome: str | None = Non
     return await rodar(P.parse_busca_cursos, res.content)
 
 
+@compartilhado(DIA)
 async def cursos_com_id(c: SigaaClient) -> list[CursoOpcao]:
     """Cursos de graduação com o id do SIGAA (combo da tela de Estrutura Curricular)."""
     page = await c.menu("curriculo.popularBuscaGeral")
@@ -150,6 +163,7 @@ async def cursos_com_id(c: SigaaClient) -> list[CursoOpcao]:
 # ============================================================== componentes
 
 
+@compartilhado(DIA)
 async def opcoes_componentes(c: SigaaClient) -> dict[str, list[Opcao]]:
     """Valores aceitos nos filtros da busca de componentes (níveis, unidades, tipos, modalidades)."""
     page = await c.menu("componenteCurricular.popularBuscaDiscente")
@@ -162,6 +176,7 @@ async def opcoes_componentes(c: SigaaClient) -> dict[str, list[Opcao]]:
     }
 
 
+@compartilhado(DIA / 2)
 async def buscar_componentes(
     c: SigaaClient,
     codigo: str | None = None,
@@ -193,6 +208,7 @@ async def buscar_componentes(
     return await rodar(P.parse_busca_componentes, res.content)
 
 
+@compartilhado(DIA)
 async def componente(c: SigaaClient, id_componente: int, completo: bool = False) -> ComponenteDetalhe:
     """Detalhe pelo id (painel por GET direto). ``completo=True`` acrescenta o 'Relatório para
     impressão' (quem tem este como pré-requisito/equivalente, histórico, currículos) — +3 telas."""
@@ -257,6 +273,7 @@ async def _resultado_estruturas(c: SigaaClient, curso_id: int | None = None, cod
     return await c.submit(page, "busca", extra, botao=_botao(page, "busca", "Buscar"))
 
 
+@compartilhado(DIA)
 async def buscar_estruturas(
     c: SigaaClient, curso_id: int | None = None, codigo: str | None = None, somente_ativas: bool = False
 ) -> list[EstruturaResumo]:
@@ -280,6 +297,7 @@ async def _clicar_estrutura(c: SigaaClient, res: Page, acao: str, id_estrutura: 
     return await c.clicar(res, link)
 
 
+@compartilhado(DIA)
 async def estrutura(c: SigaaClient, id_estrutura: int, curso_id: int | None = None) -> EstruturaDetalhe:
     """Estrutura completa: Relatório (semestres, tipo, natureza) + Detalhar (ids dos componentes, CH extras)."""
     res = await _resultado_estruturas(c, curso_id)
@@ -306,6 +324,7 @@ async def declaracao_prazo_maximo(c: SigaaClient, id_estrutura: int, curso_id: i
 # =================================================================== turmas
 
 
+@compartilhado(DIA)
 async def opcoes_turmas(c: SigaaClient) -> dict[str, list[Opcao]]:
     """Valores aceitos nos filtros da busca de turmas."""
     page = await c.menu("buscaTurmaBean.popularBuscaGeral")
@@ -321,6 +340,7 @@ async def opcoes_turmas(c: SigaaClient) -> dict[str, list[Opcao]]:
     }
 
 
+@compartilhado(10 * MINUTO)  # vagas mudam na matrícula
 async def buscar_turmas(
     c: SigaaClient,
     ano: int | None = None,
@@ -403,6 +423,7 @@ async def _buscar_turmas_reusando(c: SigaaClient, e: dict[str, str]) -> Page:
     )
 
 
+@compartilhado(5 * MINUTO)
 async def turma(c: SigaaClient, id_turma: int) -> TurmaDetalhe:
     """Painel 'Informações da Turma' (GET direto): solicitações, matriculados, vagas reservadas."""
     page = await c.get(f"/sigaa/graduacao/turma/view_painel.jsf?ajaxRequest=true&contarMatriculados=true&id={int(id_turma)}")
@@ -412,6 +433,7 @@ async def turma(c: SigaaClient, id_turma: int) -> TurmaDetalhe:
     return t
 
 
+@compartilhado(5 * MINUTO)
 async def processamento_turma(c: SigaaClient, id_turma: int, rematricula: bool = False) -> ProcessamentoTurma:
     """Resultado do processamento da (re)matrícula — SÓ contagens (a tela lista outros alunos)."""
     url = f"/sigaa/relatorioProcessamento?idTurma={int(id_turma)}" + ("&rematricula=true" if rematricula else "")
@@ -425,6 +447,7 @@ async def processamento_turma(c: SigaaClient, id_turma: int, rematricula: bool =
 # ================================================================= unidades
 
 
+@compartilhado(DIA)
 async def buscar_unidades(
     c: SigaaClient, nome: str | None = None, tipo: int | None = None, ativa: bool | None = None
 ) -> list[UnidadeConsulta]:
@@ -451,6 +474,7 @@ async def buscar_unidades(
     return unidades
 
 
+@compartilhado(DIA)
 async def tipos_unidade(c: SigaaClient) -> list[Opcao]:
     page = await c.menu("unidade.popularBuscaGeral")
     return P.opcoes_select(page.content, "tipo")

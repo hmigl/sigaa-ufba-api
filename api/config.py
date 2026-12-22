@@ -1,9 +1,9 @@
-"""Configuração da API por variáveis de ambiente (todas opcionais). As da biblioteca — tetos de resposta, parse,
-cache — ficam em ``sigaa/config.py``, o único que lê ``os.environ``."""
+"""Configuração da API por variáveis de ambiente (todas opcionais). As da biblioteca — tetos de resposta e
+parse — ficam em ``sigaa/config.py``, o único que lê ``os.environ``."""
 
 from __future__ import annotations
 
-from sigaa.config import booleano, lista, numero, texto
+from sigaa.config import booleano, cru, lista, numero, texto
 from sigaa.config import config as _lib
 
 
@@ -92,6 +92,18 @@ class Config:
     #: processos de parse)? Desligado eles vêm null: é informação de operação, não de cliente, e ajuda
     #: quem ataca a medir o efeito de uma rajada. Ligue pra monitorar (de preferência atrás de rede privada).
     STATUS_DETALHADO: bool = booleano("SIGAA_API_STATUS_DETALHADO", False)
+    # ---- cache (ver api/cache_dados.py) ----
+    #: liga/desliga tudo
+    CACHE: bool = booleano("SIGAA_API_CACHE", True)
+    #: ``redis://...`` pra compartilhar entre workers; vazio = memória
+    CACHE_URL: str = texto("SIGAA_API_CACHE_URL")
+    #: segredo do HMAC das chaves de aluno e da cifra no Redis; vazio = aleatório por processo, e dado de
+    #: aluno nunca sai da memória local. Vai cru (sem tirar espaços): é o mesmo texto em todos os workers
+    CACHE_SEGREDO: str = cru("SIGAA_API_CACHE_SEGREDO")
+    #: segredo mais curto que isso é recusado
+    CACHE_SEGREDO_MIN: int = int(numero("SIGAA_API_CACHE_SEGREDO_MIN", 16))
+    #: teto da memória
+    CACHE_MAX_BYTES: int = int(numero("SIGAA_API_CACHE_MAX_MB", 256) * 1024 * 1024)
     #: quando um token EXPIRA (TTL/ociosidade), apagar o cache do aluno (L1/L2) junto, como no logout —
     #: senão o dado pessoal fica até o TTL+stale de cada entrada (até dias). false = mantém (login seguinte
     #: já acha o cache quente). Ver docs/seguranca/privacidade.md

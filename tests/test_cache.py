@@ -83,10 +83,10 @@ def _sessao(token: str, usuario_hash: str) -> None:
 
 @pytest.fixture(autouse=True)
 def limpo():
-    SC.cache.usar(SC.Memoria())
-    SC.cache.ligado = True
-    for k in SC.cache.stats:
-        SC.cache.stats[k] = 0
+    C.cache.usar(SC.Memoria())
+    C.cache.ligado = True
+    for k in C.cache.stats:
+        C.cache.stats[k] = 0
     S.gerenciador._sessoes.clear()
     _sessao("tokA", "aluno-a")
     _sessao("tokA2", "aluno-a")
@@ -139,7 +139,7 @@ async def test_aluno_nao_ve_dado_de_outro_mas_divide_entre_os_proprios_tokens():
     assert ra2.headers["x-cache"] == "HIT" and ra2.json()["dono"] == "aluno-a"
     assert ch["eco"] == 2
     # a chave não carrega o hash do aluno em claro
-    assert not any("aluno-a" in k for k in SC.cache.backend._d)
+    assert not any("aluno-a" in k for k in C.cache.backend._d)
 
 
 async def test_compartilhado_entre_alunos_mas_exige_login():
@@ -233,7 +233,7 @@ async def test_stale_while_revalidate(monkeypatch):
         assert ch["eco"] == 2
         r = await c.get("/v1/eco", headers=A)
         assert r.json()["vez"] == 2
-    assert SC.cache.stats["revalidou"] == 1
+    assert C.cache.stats["revalidou"] == 1
 
 
 async def test_preaquecimento_apos_login(monkeypatch):
@@ -255,7 +255,7 @@ async def test_preaquecimento_apos_login(monkeypatch):
         r2 = await c.get("/v1/turmas/1/aulas", headers=A)
     assert r1.headers["x-cache"] == "HIT" and r2.headers["x-cache"] == "HIT"
     assert ch["eco"] == 1 and ch["aulas"] == 1
-    assert SC.cache.stats["preaquecido"] == 2
+    assert C.cache.stats["preaquecido"] == 2
 
 
 async def test_preaquecimento_cede_a_vez_e_junta_no_singleflight():
@@ -317,7 +317,7 @@ async def test_preaquecimento_e_cancelado_quando_o_aluno_pede_outra_rota():
         await asyncio.sleep(0.9)  # o aquecimento volta e termina a rota lenta
         r = await c.get("/v1/lenta", headers=A)
     assert r.headers["x-cache"] == "HIT" and ch["lenta"] == 1
-    assert SC.cache.stats["preaquecimento_cedeu"] == 1
+    assert C.cache.stats["preaquecimento_cedeu"] == 1
 
 
 async def test_logout_apaga_o_cache_do_aluno():
@@ -334,7 +334,7 @@ async def test_logout_apaga_o_cache_do_aluno():
 
 
 async def test_desligado_passa_direto():
-    SC.cache.ligado = False
+    C.cache.ligado = False
     ch: dict[str, int] = {}
     async with _cli(_app(ch)) as c:
         await c.get("/v1/eco", headers=A)
@@ -358,6 +358,11 @@ async def test_politicas():
 
 
 # ---------------------------------------------------------------- L2 (serviço)
+class _Cliente:
+    def __init__(self, cache: SC.Cache) -> None:
+        self.cache = cache
+
+
 async def test_compartilhado_l2_entre_sessoes_e_copias_independentes():
     chamadas = []
 
@@ -367,12 +372,14 @@ async def test_compartilhado_l2_entre_sessoes_e_copias_independentes():
         return Modelo(n=x, itens=[1, 2])
 
     f = SC.compartilhado(60)(servico)
-    v1, v2 = await asyncio.gather(f("sessaoA", 3), f("sessaoB", 3))  # singleflight
-    v3 = await f("sessaoC", x=3)
+    cache = SC.Cache()
+    a, b = _Cliente(cache), _Cliente(cache)
+    v1, v2 = await asyncio.gather(f(a, 3), f(b, 3))  # singleflight
+    v3 = await f(_Cliente(cache), x=3)
     assert len(chamadas) == 1 and v1 == v2 == v3 == Modelo(n=3, itens=[1, 2])
     v1.itens.append(99)
-    assert (await f("sessaoD", 3)).itens == [1, 2]  # ninguém altera o objeto do outro
-    await f("sessaoA", 3, completo=True)
+    assert (await f(b, 3)).itens == [1, 2]  # ninguém altera o objeto do outro
+    await f(a, 3, completo=True)
     assert len(chamadas) == 2
 
 
@@ -387,24 +394,14 @@ async def test_compartilhado_l2_erro_nao_cacheia():
     f = SC.compartilhado(60)(servico)
     for _ in range(2):
         with pytest.raises(ValueError):
-            await f(None, 1)
+            await f(_Cliente(SC.Cache()), 1)
     assert n == 2
-
-
-async def test_instalar_e_idempotente():
-    from sigaa.services import consultas
-
-    a = SC.instalar()
-    fn = consultas.estrutura
-    b = SC.instalar()
-    assert "consultas.estrutura" in a and b and consultas.estrutura is fn
-    assert getattr(consultas.estrutura, "__cache_compartilhado__", False)
 
 
 # ---------------------------------------------------------------- backends
 async def test_memoria_contabiliza_bytes_mesmo_com_gzip():
     m = SC.Memoria()
-    e = SC.Entrada(corpo=json.dumps(list(range(3000))).encode(), criado=time.time(), ttl=60, headers=[("content-type", "application/json")])
+    e = C.Resposta(corpo=json.dumps(list(range(3000))).encode(), criado=time.time(), ttl=60, headers=[("content-type", "application/json")])
     await m.gravar("a", e)
     e.gz()  # comprimir depois de gravar não pode desequilibrar a conta
     await m.apagar_prefixo("")
@@ -414,13 +411,13 @@ async def test_memoria_contabiliza_bytes_mesmo_com_gzip():
 async def test_memoria_lru_por_bytes():
     m = SC.Memoria(max_bytes=10_000)
     for i in range(50):
-        await m.gravar(f"k{i}", SC.Entrada(corpo=b"x" * 1000, criado=time.time(), ttl=60))
+        await m.gravar(f"k{i}", C.Resposta(corpo=b"x" * 1000, criado=time.time(), ttl=60))
     assert m.bytes <= 10_000 and await m.obter("k49") is not None and await m.obter("k0") is None
 
 
 async def test_entrada_serializa():
-    e = SC.Entrada(corpo=b'{"a":1}', criado=123.0, ttl=5, swr=7, headers=[("content-type", "application/json")], sensivel=True)
-    e2 = SC.Entrada.de_bytes(e.para_bytes())
+    e = C.Resposta(corpo=b'{"a":1}', criado=123.0, ttl=5, swr=7, headers=[("content-type", "application/json")], sensivel=True)
+    e2 = C.Resposta.de_bytes(e.para_bytes())
     assert (e2.corpo, e2.ttl, e2.swr, e2.headers, e2.etag, e2.sensivel) == (e.corpo, 5, 7, e.headers, e.etag, True)
 
 
@@ -440,8 +437,8 @@ async def test_redis_cifra_dado_de_aluno():
 
     r = SC.Redis("redis://127.0.0.1:6391/0", segredo=b"s3gredo", prefixo="teste:")
     await r.limpar()
-    await r.gravar("u:x:/v1/historico?", SC.Entrada(corpo=b'{"nome":"FULANO DE TAL"}', criado=time.time(), ttl=60, sensivel=True))
-    await r.gravar("p:/v1/publico/a?", SC.Entrada(corpo=b'{"publico":1}', criado=time.time(), ttl=60))
+    await r.gravar("u:x:/v1/historico?", C.Resposta(corpo=b'{"nome":"FULANO DE TAL"}', criado=time.time(), ttl=60, sensivel=True))
+    await r.gravar("p:/v1/publico/a?", C.Resposta(corpo=b'{"publico":1}', criado=time.time(), ttl=60))
     cru = aioredis.from_url("redis://127.0.0.1:6391/0")
     v = await cru.get("teste:u:x:/v1/historico?")
     assert v[:1] == b"F" and b"FULANO" not in v
@@ -450,7 +447,7 @@ async def test_redis_cifra_dado_de_aluno():
     assert (await r2.obter("u:x:/v1/historico?")).corpo == b'{"nome":"FULANO DE TAL"}'
     r3 = SC.Redis("redis://127.0.0.1:6391/0", segredo=None, prefixo="teste:")  # sem segredo: não lê nem grava sensível
     assert await r3.obter("u:x:/v1/historico?") is None
-    await r3.gravar("u:y:/v1/me?", SC.Entrada(corpo=b"segredo", criado=time.time(), ttl=60, sensivel=True))
+    await r3.gravar("u:y:/v1/me?", C.Resposta(corpo=b"segredo", criado=time.time(), ttl=60, sensivel=True))
     assert await cru.get("teste:u:y:/v1/me?") is None
     await r.limpar()
     for x in (r, r2, r3):

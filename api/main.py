@@ -24,10 +24,9 @@ from sigaa import errors as E
 from sigaa import __version__
 from sigaa.client import ssl_compartilhado
 
-from sigaa import cache as sigaa_cache
-
 from . import cache as cache_http
 from . import log_seguro
+from .cache_dados import cache as cache_dados
 from .clientes import clientes
 from .config import config
 from .seguranca_http import SegurancaHTTP, limitar, mensagem_publica
@@ -78,7 +77,7 @@ async def lifespan(app: FastAPI):
     yield
     await gerenciador.parar()
     await clientes.fechar()
-    await sigaa_cache.cache.backend.fechar()
+    await cache_dados.backend.fechar()
     await asyncio.to_thread(cpu.parar, esperar=True)
 
 
@@ -167,8 +166,6 @@ for nome in ROTAS:
             raise
 
 app.include_router(cache_http.router)
-# cache compartilhado entre alunos (L2) nas funções de serviço de dado público
-sigaa_cache.instalar()
 
 STATUS = {
     E.CredenciaisInvalidas: 401,

@@ -56,9 +56,7 @@ class SigaaFalso:
 
 
 def _cliente(sigaa: SigaaFalso) -> SigaaClient:
-    c = SigaaClient("http://sigaa.test", transport=httpx.MockTransport(sigaa), min_interval=0, folga=0, reusar_views=8)
-    c._sem_cache_compartilhado = True  # outro teste pode ter instalado o cache compartilhado (sigaa.cache.instalar)
-    return c
+    return SigaaClient("http://sigaa.test", transport=httpx.MockTransport(sigaa), min_interval=0, folga=0, reusar_views=8)
 
 
 def test_segunda_consulta_seguida_submete_direto_do_form_dos_resultados():

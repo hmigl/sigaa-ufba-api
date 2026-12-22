@@ -6,7 +6,7 @@ O cache corta as viagens repetidas. Ele tem duas camadas:
 | camada | onde | guarda | chave |
 |---|---|---|---|
 | **L1: resposta HTTP** | `api/cache.py` (middleware ASGI `CacheHTTP`) | o corpo pronto de cada `GET` (+ gzip, ETag) | rota + query ordenada + escopo (público / compartilhado / HMAC do aluno) |
-| **L2: serviço compartilhado** | `sigaa/cache.py` (`compartilhado`, `instalar`) | o resultado de funções de navegação de **dado público** (estrutura, componente/pré-requisitos, oferta de turmas, unidades, calendários...) | função + argumentos, **sem** o aluno |
+| **L2: serviço compartilhado** | `sigaa/cache.py` (`@compartilhado` no serviço, `SigaaClient(cache=...)`) | o resultado de funções de navegação de **dado público** (estrutura, componente/pré-requisitos, oferta de turmas, unidades, calendários...) | função + argumentos, **sem** o aluno |
 
 O L2 serve às rotas COMPOSTAS. O `/v1/planejamento/matricula` de um aluno reaproveita a oferta do
 curso e os pré-requisitos de cada componente que outro aluno do mesmo curso já buscou: o SIGAA real
@@ -14,7 +14,9 @@ caiu de 24,7 s pra 3,3 s (só sobra o histórico do próprio aluno).
 
 ## Escopos e TTL (L1)
 
-A tabela `REGRAS` em `api/cache.py` decide. Vale a primeira regex que casar.
+A tabela `REGRAS` em `api/cache.py` decide. Vale a primeira regex que casar. Nas rotas **compartilhadas** ela não
+repete a informação: aponta pra função de serviço, e o TTL (e o próprio fato de ser público) vem do `@compartilhado`
+dela. Apontar pra uma função não declarada falha no import.
 
 | rotas | escopo | TTL | stale-while-revalidate |
 |---|---|--:|--:|
@@ -28,7 +30,8 @@ A tabela `REGRAS` em `api/cache.py` decide. Vale a primeira regex que casar.
 | `/v1/consultas/turmas/historico[/lote]` | compartilhado | 6 h | 7 d |
 | `/v1/consultas/turmas/{id}[/processamento]` | compartilhado | 5 min | 30 min |
 | `/v1/consultas/estruturas/{id}/declaracao-prazo-maximo` | aluno (documento emitido) | 1 h | 1 h |
-| `/v1/consultas/{cursos[/ids],componentes[/filtros\|/{id}],estruturas[/{id}],turmas/filtros,unidades[/tipos]}`, `/v1/calendario/lista`, `/v1/calendario?ano&periodo` (ou `?id`) | compartilhado | 24 h | 7 d |
+| `/v1/consultas/componentes` (busca) | compartilhado | 12 h | 7 d |
+| `/v1/consultas/{cursos[/ids],componentes/{filtros\|id},estruturas[/{id}],turmas/filtros,unidades[/tipos]}`, `/v1/calendario/lista`, `/v1/calendario?ano&periodo` (ou `?id`) | compartilhado | 24 h | 7 d |
 | qualquer OUTRA rota sob `/v1/consultas/*` (lista fechada: rota nova é por aluno até alguém provar que é dado público) | aluno | 1 min | 30 min |
 | `/v1/calendario` sem ano/período (semestre atual DO ALUNO) | aluno | 6 h | 7 d |
 | `/v1/me/foto` | aluno | 1 d | 7 d |
@@ -145,11 +148,16 @@ from sigaa.cache import compartilhado
 @compartilhado(ttl=24 * 3600)
 async def minha_consulta(c: SigaaClient, codigo: str) -> MeuModelo: ...
 ```
-Ou ponha `("sigaa.services.x", "minha_consulta", ttl)` em `REGISTRO_COMPARTILHADO`.
-(Exemplo direto no serviço: `sigaa/services/oferta.py` — `turmas_do_componente` e `turmas_reservadas`, 6 h. O histórico
+O decorator só DECLARA. O cache usado é o do cliente: `SigaaClient(cache=Cache())`, e clientes com o mesmo `Cache`
+dividem o resultado. Sem `cache` (o padrão da biblioteca), toda chamada vai ao SIGAA. Na API, a fábrica
+(`api/clientes.py`) injeta o do processo (`api/cache_dados.py`) nos clientes logados; os anônimos não recebem.
+Se a resposta só depende do aluno quando falta um filtro, diga quando ela é pública:
+`@compartilhado(ttl, quando=lambda a: bool(a["ano"]))` (exemplo: `calendario`, em `sigaa/services/consultas.py`).
+
+Em `sigaa/services/oferta.py`, `turmas_do_componente` e `turmas_reservadas` valem 6 h. O histórico
 de um período fechado não muda; os 6 h só limitam o atraso de uma oferta recém-publicada. No L1 a rota tem
-stale-while-revalidate de 7 dias, então depois do TTL a resposta continua instantânea e é refeita em 2º plano.) O `instalar()`,
-chamado no `api/main.py`, troca o atributo do módulo pelo wrapper, sem editar o arquivo do serviço.
+stale-while-revalidate de 7 dias, então depois do TTL a resposta continua instantânea e é refeita em 2º plano.
+
 **Só pra função cujo resultado não depende de quem está logado.** O primeiro argumento (a sessão) fica
 fora da chave. O valor é serializado em JSON pelo tipo de retorno anotado, então cada HIT devolve um
 objeto novo (ninguém altera o objeto de outro aluno) e o mesmo valor serve no Redis.

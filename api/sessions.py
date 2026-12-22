@@ -44,12 +44,12 @@ from typing import Callable
 
 from cryptography.fernet import Fernet
 
-from sigaa import cache as sigaa_cache
 from sigaa.client import SigaaClient
 from sigaa.credencial import Credencial
 from sigaa.errors import CredenciaisInvalidas
 from sigaa.pool import PoolSigaa
 
+from .cache_dados import cache
 from .clientes import Clientes, clientes
 from .config import config
 
@@ -288,6 +288,11 @@ class Gerenciador:
         sess = self._sessoes.get(_hash(token))
         return sess if sess is not None and sess.valida() else None
 
+    def dono(self, token: str) -> str | None:
+        """Hash do aluno dono do token, MESMO vencido ou ocioso. Só pra apagar dado dele: não autentica."""
+        sess = self._sessoes.get(_hash(token))
+        return sess.usuario_hash if sess is not None else None
+
     def espiar_basic(self, usuario: str, senha: str) -> Sessao | None:
         sess = self._sessoes.get(chave_basic(usuario, senha))
         return sess if sess is not None and sess.valida() else None
@@ -374,7 +379,7 @@ class Gerenciador:
         if config.CACHE_APAGAR_AO_EXPIRAR and alunos:
             vivos = {s.usuario_hash for s in self._sessoes.values()}
             for uh in alunos - vivos:
-                t = asyncio.create_task(sigaa_cache.cache.limpar_aluno(uh))
+                t = asyncio.create_task(cache.limpar_aluno(uh))
                 self._fechando.add(t)
                 t.add_done_callback(self._fechando.discard)
 

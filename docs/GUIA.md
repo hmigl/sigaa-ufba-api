@@ -253,6 +253,10 @@ async with SigaaClient() as sigaa:
 As variáveis `SIGAA_URL`, `SIGAA_ESPERA_MAX_S`, `SIGAA_MAX_RESP_*` e `SIGAA_PARSE_*` também valem pra biblioteca. Elas são
 lidas uma vez, no `import sigaa`; pra trocar o endereço depois disso, use `SigaaClient(base_url=...)`.
 
+Sem mais nada, toda consulta vai ao SIGAA. Pra reaproveitar o dado **público** (oferta, componentes, estruturas,
+calendário...) entre chamadas ou entre clientes, passe um cache: `SigaaClient(cache=Cache())` (`from sigaa import Cache`).
+Clientes com o mesmo `Cache` dividem o resultado; o dado do aluno nunca entra nele.
+
 Exemplos prontos em [`examples/`](../examples): Python, shell e JavaScript.
 
 ## 🧯 Erros

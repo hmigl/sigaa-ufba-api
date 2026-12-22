@@ -29,6 +29,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 if TYPE_CHECKING:
+    from .cache import Cache
     from .pool import PoolSigaa
 
 from .config import config
@@ -492,6 +493,7 @@ class SigaaClient:
         http2: bool = False,
         conexoes: int = 4,
         compartilhado: Compartilhado | None = None,
+        cache: Cache | None = None,
         limite: Carga | asyncio.Semaphore | None = None,
         reusar_views: int = 0,
         user_agent: str | None = None,
@@ -506,6 +508,8 @@ class SigaaClient:
         ``transport``: transporte httpx de outro dono (testes); sem ele cada sessão cria o seu (``transporte()``,
         ``conexoes`` conexões keep-alive, contexto SSL compartilhado).
         ``compartilhado``: memo/dados do aluno divididos entre as sessões do pool.
+        ``cache``: onde fica o dado PÚBLICO das consultas (``sigaa.cache.Cache``), dividido entre os clientes que
+        recebem o mesmo; None = toda consulta vai ao SIGAA.
         ``limite``: teto GLOBAL de requisições simultâneas ao SIGAA (``Carga``; protege o SIGAA).
         ``reusar_views``: quantas navegações uma tela de partida (ver :meth:`reusar`) pode ser reaproveitada
         (o ViewState dela continua válido no servidor) antes de ser baixada de novo; 0 = nunca reaproveita.
@@ -533,6 +537,7 @@ class SigaaClient:
         self.logado = bool(cookies)
         self.ultimo_uso = time.time()
         self.compartilhado = compartilhado or Compartilhado()
+        self.cache = cache
         self.pool: PoolSigaa | None = None
         self.reusar_views = reusar_views
         self.ao_responder = ao_responder

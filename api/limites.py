@@ -27,6 +27,7 @@ import hashlib
 
 from starlette.responses import JSONResponse
 
+from .autorizacao import ler
 from .config import config
 
 #: caminhos que não passam pelos tetos (saúde/infra; são baratos e não tocam o SIGAA logado)
@@ -60,13 +61,10 @@ class Limites:
     # ---- chave e teto da requisição --------------------------------------
     def _chave_e_teto(self, scope) -> tuple[str | None, int]:
         caminho = scope.get("path", "")
-        token = None
-        for nome, valor in scope.get("headers", []):
-            if nome == b"authorization" and valor[:7].lower() == b"bearer ":
-                token = valor[7:].strip()
-                break
+        # o primeiro cabeçalho vale, como na rota (Starlette)
+        token = ler(next((v.decode("latin-1") for n, v in scope.get("headers", []) if n == b"authorization"), None)).token
         if token:
-            return "tok:" + hashlib.sha256(token).hexdigest()[:16], self.por_token
+            return "tok:" + hashlib.sha256(token.encode("latin-1")).hexdigest()[:16], self.por_token
         ip = (scope.get("client") or ("desconhecido", 0))[0]
         if ip in config.IPS_CONFIAVEIS:
             return None, 0  # IP confiável (ver SIGAA_API_IPS_CONFIAVEIS): só o teto global vale

@@ -11,7 +11,8 @@ import time
 
 from api.config import config
 from api.sessions import Gerenciador, Sessao
-from sigaa.cache import Entrada, cache
+from api.cache_dados import cache
+from sigaa.cache import Entrada
 
 
 def _sessao(uh: str, *, expira_em: float) -> Sessao:

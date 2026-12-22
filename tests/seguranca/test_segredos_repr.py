@@ -9,6 +9,7 @@ import asyncio
 
 from api.cache import Capturada
 from sigaa.cache import Entrada
+from api.cache_dados import Resposta
 from sigaa.client import Compartilhado, Page, SigaaClient
 from sigaa.pool import PoolSigaa
 
@@ -38,7 +39,8 @@ def test_page_nao_mostra_o_html():
 
 def test_entradas_de_cache_nao_mostram_o_corpo():
     corpo = f'{{"nome": "{DADO}"}}'.encode()
-    assert DADO not in repr(Entrada(corpo=corpo, criado=0.0, ttl=60, sensivel=True))
+    for tipo in (Entrada, Resposta):
+        assert DADO not in repr(tipo(corpo=corpo, criado=0.0, ttl=60, sensivel=True))
     assert DADO not in repr(Capturada(status=200, headers=[], corpo=corpo))
 
 

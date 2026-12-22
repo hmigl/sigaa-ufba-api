@@ -275,8 +275,8 @@ async def test_mensagem_de_login_recusado_e_unica(monkeypatch):
 async def test_logout_cancela_o_preaquecimento_em_curso(monkeypatch):
     """Logout no meio do pré-aquecimento: o passo em curso é cancelado e nada do aluno fica no cache."""
     monkeypatch.setattr(C.CacheHTTP, "_preaquecer", _PREAQUECER_REAL)  # app de teste, sem SIGAA
-    SC.cache.usar(SC.Memoria())
-    SC.cache.ligado = True
+    C.cache.usar(SC.Memoria())
+    C.cache.ligado = True
     ch: dict[str, int] = {}
     a = FastAPI()
 
@@ -310,7 +310,7 @@ async def test_logout_cancela_o_preaquecimento_em_curso(monkeypatch):
         assert (await c.delete("/v1/auth/sessao", headers={"Authorization": "Bearer tokA"})).status_code == 204
         await asyncio.sleep(0.7)
     assert "lenta" not in ch
-    assert await SC.cache.limpar_aluno("aluno-a") == 0
+    assert await C.cache.limpar_aluno("aluno-a") == 0
     assert not inst._passo and not inst.ultimo_fim
 
 

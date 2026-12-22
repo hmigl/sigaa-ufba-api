@@ -15,6 +15,7 @@ import httpx
 from sigaa.client import Carga, SigaaClient, transporte
 from sigaa.credencial import Credencial
 
+from .cache_dados import cache
 from .config import config
 
 #: no máximo N sessões anônimas navegando ao mesmo tempo (as rotas públicas não têm token:
@@ -32,8 +33,9 @@ class Clientes:
         self._transporte_unico: httpx.AsyncHTTPTransport | None = None  # só com TRANSPORTE_COMPARTILHADO (ver config)
 
     def logado(self, credencial: Credencial | None = None) -> SigaaClient:
-        """Um cliente pra sessão de um aluno, ainda SEM login. Quem pede faz o login e fecha."""
-        return self._novo(credenciais=credencial, min_interval=config.MIN_INTERVALO, reusar_views=config.REUSAR_VIEWS)
+        """Um cliente pra sessão de um aluno, ainda SEM login. Quem pede faz o login e fecha. Só ele recebe o cache
+        de dado público: o anônimo não lê o que exige login."""
+        return self._novo(credenciais=credencial, min_interval=config.MIN_INTERVALO, reusar_views=config.REUSAR_VIEWS, cache=cache)
 
     @asynccontextmanager
     async def anonimo(self) -> AsyncIterator[SigaaClient]:

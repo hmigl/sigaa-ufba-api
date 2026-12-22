@@ -13,6 +13,11 @@ def texto(nome: str, padrao: str = "") -> str:
     return os.getenv(nome, padrao).strip()
 
 
+def cru(nome: str) -> str:
+    """Sem tirar espaços: pra segredo, que precisa ser o mesmo texto em todo lugar."""
+    return os.getenv(nome, "")
+
+
 def booleano(nome: str, padrao: bool) -> bool:
     v = os.getenv(nome)
     return padrao if v is None else v.strip().lower() in ("1", "true", "sim", "yes", "on")
@@ -54,18 +59,6 @@ class Config:
     #: abaixo disso (soma dos str/bytes dos argumentos) o parse é tão rápido que ir e voltar
     #: do outro processo custa mais do que parsear aqui
     PARSE_LIMIAR_BYTES: int = int(numero("SIGAA_PARSE_LIMIAR_BYTES", 1500))
-    # ---- cache (ver sigaa/cache.py) ----
-    #: liga/desliga tudo
-    CACHE: bool = booleano("SIGAA_API_CACHE", True)
-    #: ``redis://...`` pra compartilhar entre workers; vazio = memória
-    CACHE_URL: str = texto("SIGAA_API_CACHE_URL")
-    #: segredo do HMAC das chaves de aluno e da cifra no Redis; vazio = aleatório por processo, e dado de
-    #: aluno nunca sai da memória local. Vai cru (sem tirar espaços): é o mesmo texto em todos os workers
-    CACHE_SEGREDO: str = os.getenv("SIGAA_API_CACHE_SEGREDO", "")
-    #: segredo mais curto que isso é recusado
-    CACHE_SEGREDO_MIN: int = int(numero("SIGAA_API_CACHE_SEGREDO_MIN", 16))
-    #: teto da memória
-    CACHE_MAX_BYTES: int = int(numero("SIGAA_API_CACHE_MAX_MB", 256) * 1024 * 1024)
 
 
 config = Config()

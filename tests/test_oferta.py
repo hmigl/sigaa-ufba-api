@@ -31,7 +31,7 @@ def _page(nome: str, url: str = "https://sigaa.ufba.br/sigaa/ensino/turma/busca_
 class FakeBusca:
     """Cliente falso: o menu abre a busca de turmas e o POST devolve a fixture; guarda os corpos enviados."""
 
-    _sem_cache_compartilhado = True
+    cache = None
 
     def __init__(self, resposta: str):
         self.resposta, self.posts = resposta, []
@@ -197,7 +197,7 @@ def test_historico_reserva_por_curso_so_a_partir_de_2025_2():
 
 def test_historico_tolerante_no_lote():
     class Quebra:
-        _sem_cache_compartilhado = True
+        cache = None
 
         async def menu(self, bean):
             raise RuntimeError("SIGAA fora")
@@ -285,7 +285,7 @@ REQS = {
 
 
 class FakePlanejador:
-    _sem_cache_compartilhado = True
+    cache = None
 
     async def paralelo(self, fluxos):
         return [await f(self) for f in fluxos]
@@ -380,7 +380,7 @@ def test_previsao_oferta(planejador):
 
 # ------------------------------------------------------------------ rotas e cache
 class _CliFake:
-    _sem_cache_compartilhado = True
+    cache = None
 
     async def executar(self, fluxo):
         return await fluxo(self)
@@ -395,7 +395,7 @@ def api_fake(monkeypatch):
 
     from api import deps
     from api.main import app
-    from sigaa.cache import cache
+    from api.cache_dados import cache
 
     async def turmas(c, codigo):
         if codigo == "QUEBRA1":

@@ -44,7 +44,6 @@ from . import academico, consultas
 from . import oferta as OF
 
 TTL_ESTRUTURA = 6 * 3600.0
-TTL_OFERTA = 15 * 60.0
 
 
 def _norm(s: str | None) -> str:
@@ -339,7 +338,7 @@ async def grade_curricular(c: SigaaClient) -> GradeCurricular:
 
 # ------------------------------------------------------------------ oferta
 async def _curso_id(c: SigaaClient, h: Historico) -> str | None:
-    ops = await c.memo("opcoes_turmas", TTL_ESTRUTURA, lambda: consultas.opcoes_turmas(c))
+    ops = await consultas.opcoes_turmas(c)
     alvo = _norm(h.vinculo.curso)
     melhores = [o for o in ops.get("cursos", []) if alvo.startswith(_norm(o.nome))]
     return max(melhores, key=lambda o: len(o.nome)).id if melhores else None
@@ -350,7 +349,7 @@ async def oferta_do_curso(c: SigaaClient, ano: int | None = None, periodo: int |
     cid = await _curso_id(c, h)
     if cid is None:
         raise NaoEncontrado("Não encontrei o curso do aluno na consulta de turmas.")
-    return await c.memo(f"oferta:{cid}:{ano}:{periodo}", TTL_OFERTA, lambda: consultas.buscar_turmas(c, ano=ano, periodo=periodo, curso=cid))
+    return await consultas.buscar_turmas(c, ano=ano, periodo=periodo, curso=cid)
 
 
 async def oferta_da_unidade(
@@ -361,9 +360,7 @@ async def oferta_da_unidade(
     Uma consulta por unidade (não por código): serve pra montar ``oferta_extra`` de ``planejamento()``
     com optativas oferecidas sem reserva pro curso do aluno."""
     alvo = {x.strip().upper() for x in codigos}
-    turmas = await c.memo(
-        f"oferta_unidade:{unidade}:{ano}:{periodo}", TTL_OFERTA, lambda: consultas.buscar_turmas(c, ano=ano, periodo=periodo, unidade=unidade)
-    )
+    turmas = await consultas.buscar_turmas(c, ano=ano, periodo=periodo, unidade=unidade)
     return [t for t in turmas if (t.componente_codigo or "").upper() in alvo]
 
 
@@ -371,12 +368,8 @@ async def _requisitos(c: SigaaClient, comp_id: int | None) -> tuple[str | None, 
     """(pré-requisitos, co-requisitos, tipo) do componente — o painel vem do L2 compartilhado."""
     if not comp_id:
         return None, None, None
-
-    async def carregar():
-        d = await consultas.componente(c, comp_id)
-        return d.pre_requisitos.expressao, d.co_requisitos.expressao, d.tipo
-
-    return await c.memo(f"req:{comp_id}", TTL_ESTRUTURA, carregar)
+    d = await consultas.componente(c, comp_id)
+    return d.pre_requisitos.expressao, d.co_requisitos.expressao, d.tipo
 
 
 def _fluxo_requisitos(comp_id: int | None):

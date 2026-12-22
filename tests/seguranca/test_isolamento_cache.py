@@ -110,11 +110,11 @@ def limpo(monkeypatch):
 
     monkeypatch.setattr(S.gerenciador, "criar", criar_recusa)
     monkeypatch.setattr(config, "PERMITIR_BASIC", True)  # (desligado por padrão) — os testes de Basic precisam dele
-    SC.cache.usar(SC.Memoria())
-    SC.cache.ligado = True
-    getattr(SC.cache, "_limpo_em", {}).clear()
-    for k in SC.cache.stats:
-        SC.cache.stats[k] = 0
+    C.cache.usar(SC.Memoria())
+    C.cache.ligado = True
+    getattr(C.cache, "_limpo_em", {}).clear()
+    for k in C.cache.stats:
+        C.cache.stats[k] = 0
     S.gerenciador._sessoes.clear()
     _sessao("tokA", "aluno-a")
     _sessao("tokA2", "aluno-a")
@@ -168,7 +168,7 @@ async def test_rotas_publicas_de_consultas_continuam_compartilhadas():
     p = C.politica
     comp = {
         "/v1/consultas/cursos": 24 * C.H, "/v1/consultas/cursos/ids": 24 * C.H,
-        "/v1/consultas/componentes": 24 * C.H, "/v1/consultas/componentes/filtros": 24 * C.H,
+        "/v1/consultas/componentes": 12 * C.H, "/v1/consultas/componentes/filtros": 24 * C.H,
         "/v1/consultas/componentes/123": 24 * C.H, "/v1/consultas/estruturas": 24 * C.H,
         "/v1/consultas/estruturas/9": 24 * C.H, "/v1/consultas/turmas/filtros": 24 * C.H,
         "/v1/consultas/unidades": 24 * C.H, "/v1/consultas/unidades/tipos": 24 * C.H,
@@ -316,8 +316,8 @@ async def test_revalidacao_stale_grava_so_na_chave_de_quem_pediu(monkeypatch):
         await asyncio.sleep(0.15)
         chave_a = C.montar_chave(C.politica("/v1/eco", {}), "/v1/eco", [], "aluno-a")
         chave_b = C.montar_chave(C.politica("/v1/eco", {}), "/v1/eco", [], "aluno-b")
-        assert b"aluno-a" in (await SC.cache.backend.obter(chave_a)).corpo
-        assert b"aluno-b" in (await SC.cache.backend.obter(chave_b)).corpo
+        assert b"aluno-a" in (await C.cache.backend.obter(chave_a)).corpo
+        assert b"aluno-b" in (await C.cache.backend.obter(chave_b)).corpo
 
 
 # --------------------------------------------------------- limpeza / logout
@@ -361,7 +361,7 @@ async def test_preaquecimento_para_no_logout():
         assert (await c.delete("/v1/auth/sessao", headers=A)).status_code == 204
         await asyncio.sleep(0.3)
     assert ch["eco"] == 1  # só o do B: o aquecimento do A não rodou depois do logout
-    assert await SC.cache.backend.obter(C.montar_chave(C.politica("/v1/eco", {}), "/v1/eco", [], "aluno-a")) is None
+    assert await C.cache.backend.obter(C.montar_chave(C.politica("/v1/eco", {}), "/v1/eco", [], "aluno-a")) is None
 
 
 # ------------------------------------------------------- cabeçalhos / stats
@@ -384,5 +384,5 @@ async def test_estatisticas_nao_expoem_nada_por_aluno():
         r = await c.get("/v1/cache/estatisticas")
     assert r.status_code == 200
     corpo = r.text
-    for proibido in ("aluno-a", SC.cache.aluno("aluno-a"), "/v1/eco", "tokA"):
+    for proibido in ("aluno-a", C.cache.aluno("aluno-a"), "/v1/eco", "tokA"):
         assert proibido not in corpo

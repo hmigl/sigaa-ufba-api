@@ -102,7 +102,7 @@ async def _buscar_sem_periodo(c: SigaaClient, extra: dict[str, str]):
     return page, res
 
 
-@compartilhado(TTL_HISTORICO, nome="oferta.turmas_do_componente")
+@compartilhado(TTL_HISTORICO)
 async def turmas_do_componente(c: SigaaClient, codigo: str) -> TurmasDoComponente:
     """Todas as turmas de um componente (graduação), de todos os períodos que o SIGAA guarda."""
     cod = normalizar_codigo(codigo)
@@ -113,7 +113,7 @@ async def turmas_do_componente(c: SigaaClient, codigo: str) -> TurmasDoComponent
     return TurmasDoComponente(componente=cod, periodo_atual=_periodo_do_form(page), turmas=turmas)
 
 
-@compartilhado(TTL_HISTORICO, nome="oferta.turmas_reservadas")
+@compartilhado(TTL_HISTORICO)
 async def turmas_reservadas(c: SigaaClient, codigo: str, curso: int) -> list[int]:
     """Ids das turmas do componente com vaga reservada pro curso (só existe de 2025.2 em diante)."""
     cod = normalizar_codigo(codigo)
