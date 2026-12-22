@@ -520,7 +520,7 @@ class SigaaClient:
         ``conexoes`` conexões keep-alive, contexto SSL compartilhado).
         ``compartilhado``: memo/dados do aluno divididos entre as sessões do pool.
         ``limite``: teto GLOBAL de requisições simultâneas ao SIGAA (``Carga``; protege o SIGAA).
-        ``reusar_views``: quantas navegações uma página GET (portal, turmas.jsf) pode ser reaproveitada
+        ``reusar_views``: quantas navegações uma tela de partida (ver :meth:`reusar`) pode ser reaproveitada
         (o ViewState dela continua válido no servidor) antes de ser baixada de novo; 0 = nunca reaproveita.
         ``user_agent``: cabeçalho User-Agent de todas as requisições (inclusive o login); None = ``USER_AGENT``.
         ``ao_responder``: chamado com cada ``Page`` recebida (inclusive no login), em ordem e ANTES da
@@ -545,7 +545,6 @@ class SigaaClient:
         self._limite = limite
         self.logado = bool(cookies)
         self.ultimo_uso = time.time()
-        self.portal_cache: Page | None = None
         self.compartilhado = compartilhado or Compartilhado()
         self.pool: PoolSigaa | None = None
         self.reusar_views = reusar_views
@@ -725,8 +724,9 @@ class SigaaClient:
             # a árvore do BeautifulSoup do portal guardado é grande e cheia de ciclos: retida
             # em centenas de sessões, cada varredura completa do GC parava o processo por
             # ~300 ms. O HTML fica (ViewState/menu saem dele); a soup é refeita se precisar.
-            if self.portal_cache is not None:
-                self.portal_cache._soup = None
+            guardado = self._paginas.get(URL_PORTAL)
+            if guardado is not None:
+                guardado[2]._soup = None
 
     async def relogar(self) -> Page:
         if not self._credenciais:
@@ -759,20 +759,63 @@ class SigaaClient:
         clique e devolve o portal. Por isso a conta é conservadora: só reaproveita se houve menos de
         ``reusar_views`` requisições nesta sessão desde o último uso da página (toda requisição conta
         como view, até as que não são JSF, e cada redirect conta mais uma)."""
-        hit = self.usar_pagina_guardada(path) if reusar else None
+        hit = self._pagina_guardada(path) if reusar else None
         if hit is not None:
             return hit
         page = await self.get(path)
-        self.guardar_pagina(path, page)
+        self._guardar(path, page)
         return page
 
-    def guardar_pagina(self, chave: str, page: Page) -> None:
-        """Guarda uma página (GET ou resultado de POST) cujo form pode ser submetido de novo depois."""
+    async def reusar(
+        self,
+        chave: str,
+        *,
+        abrir: Callable[[], Awaitable[Page]],
+        usar: Callable[[Page], Awaitable[Page]],
+        valida: Callable[[Page], bool],
+        guardar_em: Sequence[str] = (),
+    ) -> Page:
+        """Clica/submete a partir de uma tela desta sessão, reaproveitando a guardada em ``chave`` enquanto o
+        ViewState dela deve valer (mesma conta de :meth:`pagina`). Devolve o resultado de ``usar``.
+
+        ``abrir``: chega na tela do zero. ``usar``: o clique ou submit a partir dela; levanta
+        ``NavegacaoInvalida`` se a tela não serve (ex.: o link procurado não está nela). ``valida``: o resultado é
+        a tela esperada? (uma view que saiu da janela não dá erro: o SIGAA devolve o portal).
+
+        Tela REAPROVEITADA recusada (``NavegacaoInvalida`` ou resultado inválido): é descartada, ``abrir`` roda e
+        ``usar`` repete UMA vez. Com a tela recém-aberta não há repetição: o resultado volta como veio, mesmo
+        inválido, e a exceção sobe. Os outros erros do SIGAA nunca são repetidos.
+
+        O que fica guardado é a tela aberta, em ``chave``; com ``guardar_em``, é o RESULTADO válido, nessas chaves
+        (telas de busca que re-renderizam o próprio form)."""
+        page = self._pagina_guardada(chave)
+        if page is not None:
+            try:
+                res = await usar(page)
+            except NavegacaoInvalida:
+                res = None
+            if res is not None and valida(res):
+                self._guardar_resultado(guardar_em, res)
+                return res
+            self._paginas.pop(chave, None)
+        page = await abrir()
+        if not guardar_em:
+            self._guardar(chave, page)  # antes de usar: o clique pode levar a um contexto que invalida esta tela
+        res = await usar(page)
+        if guardar_em and valida(res):
+            self._guardar_resultado(guardar_em, res)
+        return res
+
+    def _guardar_resultado(self, chaves: Sequence[str], page: Page) -> None:
+        for chave in chaves:
+            self._guardar(chave, page)
+
+    def _guardar(self, chave: str, page: Page) -> None:
         self._paginas[chave] = (self.navegacoes, time.monotonic(), page)
 
-    def usar_pagina_guardada(self, chave: str) -> Page | None:
-        """A página guardada em ``chave`` se o ViewState dela ainda deve valer (mesma conta de :meth:`pagina`);
-        senão None. Quem pede vai usá-la já (clique), então a conta da janela recomeça daqui."""
+    def _pagina_guardada(self, chave: str) -> Page | None:
+        """A página guardada em ``chave`` se o ViewState dela ainda deve valer; senão None. Quem pede vai usá-la
+        já (clique), então a conta da janela recomeça daqui."""
         hit = self._paginas.get(chave) if self.reusar_views > 0 else None
         if hit and self.navegacoes - hit[0] < self.reusar_views and time.monotonic() - hit[1] < 600:
             # usar uma view a torna a MAIS RECENTE do servidor de novo (medido: 25 reusos seguidos da
@@ -780,10 +823,6 @@ class SigaaClient:
             self._paginas[chave] = (self.navegacoes + 1, hit[1], hit[2])
             return hit[2]
         return None
-
-    def descartar_pagina(self, chave: str) -> None:
-        """Esquece a página guardada em ``chave`` (o SIGAA recusou o ViewState dela)."""
-        self._paginas.pop(chave, None)
 
     def esquecer_paginas(self) -> None:
         self._paginas.clear()
@@ -859,9 +898,8 @@ class SigaaClient:
             raise CredenciaisInvalidas("Usuário e/ou senha inválidos.")
         page = await self._pos_login(page)
         self.logado = True
-        self.portal_cache = page if "/portais/discente/" in page.url else None
-        if self.portal_cache is not None:  # a tela de chegada É o portal: serve de partida pro menu
-            self._paginas[URL_PORTAL] = (self.navegacoes, time.monotonic(), page)
+        if "/portais/discente/" in page.url:  # a tela de chegada É o portal: serve de partida pro menu
+            self._guardar(URL_PORTAL, page)
         return page
 
     async def _pos_login(self, page: Page) -> Page:
@@ -897,8 +935,7 @@ class SigaaClient:
     async def portal(self) -> Page:
         """Página inicial do Portal do Discente (ponto de partida de quase tudo). Sempre baixa de novo."""
         page = await self.get(URL_PORTAL)
-        self.portal_cache = page
-        self._paginas[URL_PORTAL] = (self.navegacoes, time.monotonic(), page)
+        self._guardar(URL_PORTAL, page)
         return page
 
     async def menu(self, acao: str, portal: Page | None = None) -> Page:
@@ -907,19 +944,15 @@ class SigaaClient:
         Sem ``portal``, reaproveita a última página do portal desta sessão enquanto o ViewState dela
         ainda vale (``reusar_views``) — economiza 1 viagem por item de menu. Se o SIGAA recusar o
         ViewState reaproveitado, baixa o portal de novo e repete UMA vez."""
-        reusado = portal is None and self.reusar_views > 0 and URL_PORTAL in self._paginas
-        portal = portal or await self.pagina(URL_PORTAL)
-        try:
-            page = await self._disparar_menu(portal, acao)
-        except NavegacaoInvalida:
-            if not reusado:
-                raise
-            page = None
-        if reusado and (page is None or eh_portal(page) or _sai_do_portal(page.url)):
-            # a view reaproveitada já não valia (o SIGAA devolve o portal, ou a tela em que a sessão está): baixa e repete
-            self._paginas.pop(URL_PORTAL, None)
-            page = await self._disparar_menu(await self.portal(), acao)
-        return page
+        if portal is not None:
+            return await self._disparar_menu(portal, acao)
+        return await self.reusar(
+            URL_PORTAL,
+            abrir=self.portal,
+            usar=lambda p: self._disparar_menu(p, acao),
+            # view que já não valia: o SIGAA devolve o portal, ou a tela em que a sessão está
+            valida=lambda p: not eh_portal(p) and not _sai_do_portal(p.url),
+        )
 
     async def _disparar_menu(self, portal: Page, acao: str) -> Page:
         itens = portal.menu_items()
@@ -937,7 +970,7 @@ class SigaaClient:
         """Toca o SIGAA pra sessão não expirar. Devolve False se ela já tinha caído."""
         try:
             page = await self._req("GET", URL_PORTAL)
-            self._paginas[URL_PORTAL] = (self.navegacoes, time.monotonic(), page)
+            self._guardar(URL_PORTAL, page)
             return True
         except SessaoExpirada:
             return False

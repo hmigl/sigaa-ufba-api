@@ -119,26 +119,33 @@ async def _resumo(c: SigaaClient, turma_id: int | str) -> TurmaVirtualResumo:
     return mapa[tid]
 
 
+class _ForaDaLista(NavegacaoInvalida):
+    """A tela não tem o link da turma procurada."""
+
+
 async def abrir_turma(c: SigaaClient, turma_id: int | str) -> Page:
     """Entra na turma virtual (página principal) a partir de 'Todas as Turmas Virtuais' (turmas.jsf),
     que lista as turmas do semestre E as anteriores. Se não achar lá, tenta o portal."""
     r = await _resumo(c, turma_id)
-    pag = await c.pagina(URL_TURMAS)  # reaproveita a lista desta sessão enquanto o ViewState dela vale
-    link = next((ln for ln in pag.links_jsf() if ln.params.get("frontEndIdTurma") == r.front_end_id), None)
-    if link is None and c.reusar_views:
-        pag = await c.pagina(URL_TURMAS, reusar=False)
+
+    async def entrar(pag: Page) -> Page:
         link = next((ln for ln in pag.links_jsf() if ln.params.get("frontEndIdTurma") == r.front_end_id), None)
-    if link is None:
-        pag = await c.portal()
-        link = next((ln for ln in pag.links_jsf() if ln.params.get("frontEndIdTurma") == r.front_end_id), None)
-    if link is None:
-        raise NaoEncontrado(f"A turma {turma_id} não aparece na lista de turmas virtuais.")
-    tv = await c.clicar(pag, link)
-    if "formMenu" not in tv.html and c.reusar_views:
-        # a lista reaproveitada pode ter saído da janela de views do servidor: baixa de novo e repete
-        pag = await c.pagina(URL_TURMAS, reusar=False)
-        link = next((ln for ln in pag.links_jsf() if ln.params.get("frontEndIdTurma") == r.front_end_id), link)
-        tv = await c.clicar(pag, link)
+        if link is None:
+            raise _ForaDaLista(f"A turma {turma_id} não aparece na lista de turmas virtuais.")
+        return await c.clicar(pag, link)
+
+    try:
+        tv = await c.reusar(
+            URL_TURMAS,
+            abrir=lambda: c.pagina(URL_TURMAS, reusar=False),
+            usar=entrar,
+            valida=lambda p: "formMenu" in p.html,
+        )
+    except _ForaDaLista:
+        try:
+            tv = await entrar(await c.portal())
+        except _ForaDaLista as e:
+            raise NaoEncontrado(str(e)) from None
     if "formMenu" not in tv.html:
         msgs = P.mensagens(tv.html)
         raise NavegacaoInvalida("Não foi possível abrir a turma virtual" + (f": {msgs[0]}" if msgs else "."))

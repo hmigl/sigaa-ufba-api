@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from sigaa.client import SigaaClient
-from sigaa.errors import NaoEncontrado, SessaoExpirada
+from sigaa.errors import NaoEncontrado, NavegacaoInvalida, SessaoExpirada
 from sigaa.pool import PoolSigaa
 
 
@@ -389,6 +389,23 @@ def test_menu_viewstate_recusado_baixa_portal_e_repete():
         r = await c.menu("Atestado")
         assert "tela do menu" in r.html
         assert [m for m, _ in log] == ["GET", "POST", "GET", "POST"]
+        await c.close()
+
+    run(main())
+
+
+def test_menu_com_portal_recem_baixado_nao_repete():
+    """O portal guardado saiu da janela e foi baixado de novo: uma recusa aí não é do reuso, então sobe direto."""
+
+    async def main():
+        log = []
+        c = SigaaClient("http://sigaa.test", transport=_sigaa_falso(log, recusar_vs={"j_id2"}), min_interval=0, folga=0, reusar_views=2)
+        await c.portal()
+        for _ in range(2):  # j_id1 sai da janela
+            await c.get("/sigaa/outra")
+        with pytest.raises(NavegacaoInvalida):
+            await c.menu("Atestado")
+        assert [m for m, _ in log][3:] == ["GET", "POST"]
         await c.close()
 
     run(main())

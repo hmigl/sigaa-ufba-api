@@ -158,8 +158,8 @@ medida); `SIGAA_API_MAX_CONCORRENCIA_SIGAA` sobe se o SIGAA aguentar.
   (tratado). Outro módulo com o mesmo efeito ainda não visto faria o menu cair numa tela errada;
   `REUSAR_VIEWS=0` desliga todo o reuso se aparecer algo assim.
 * **Janela de views**: o reuso assume a janela de 10 do MyFaces da UFBA (`REUSAR_VIEWS=8`). Se o SIGAA
-  mudar, a view morta devolve o portal — o `menu()` e o `abrir_turma` detectam e repetem com página
-  nova (custa 1 viagem), sem erro pro usuário. `REUSAR_VIEWS=0` desliga.
+  mudar, a view morta devolve o portal — o `c.reusar` (usado por `menu()`, `abrir_turma` e
+  `buscar_turmas`) detecta e repete uma vez com página nova (custa 1 viagem), sem erro pro usuário. `REUSAR_VIEWS=0` desliga.
 * **Sem `lembrar`**: o pool fica com as sessões abertas no aquecimento; sessão extra que cai sai do
   pool. A principal caindo → 401 `sessao_expirada`, como antes.
 * `c.paralelo` exige fluxos INDEPENDENTES (cada um começa do zero na sua sessão; nada de passar uma

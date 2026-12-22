@@ -415,30 +415,16 @@ def _tem_form_turmas(page: Page) -> bool:
 
 async def _buscar_turmas_reusando(c: SigaaClient, e: dict[str, str]) -> Page:
     """Submete a busca do form da consulta ANTERIOR desta sessão (a página de resultados re-renderiza o
-    form; medido no SIGAA real: poupa 1,3–2,4 s de abrir o form pelo menu). Se o SIGAA recusar o
-    ViewState reaproveitado, abre o form pelo menu e repete UMA vez, como ``menu()``."""
-    botao = ("form:buttonBuscar", "Buscar")
+    form; medido no SIGAA real: poupa 1,3–2,4 s de abrir o form pelo menu)."""
     explicito = "form:inputAno" in e and "form:inputPeriodo" in e
     padrao = "form:inputAno" not in e and "form:inputPeriodo" not in e
-    chave = FORM_TURMAS if explicito else FORM_TURMAS_PADRAO
-    res = None
-    page = c.usar_pagina_guardada(chave)
-    if page is not None:
-        try:
-            res = await c.submit(page, "form", e, botao=botao, remover=_checks(page))
-        except NavegacaoInvalida:
-            res = None
-        if res is None or not _tem_form_turmas(res):
-            c.descartar_pagina(chave)
-            res = None
-    if res is None:
-        page = await c.menu("buscaTurmaBean.popularBuscaGeral")
-        res = await c.submit(page, "form", e, botao=botao, remover=_checks(page))
-    if _tem_form_turmas(res):
-        c.guardar_pagina(FORM_TURMAS, res)
-        if padrao:
-            c.guardar_pagina(FORM_TURMAS_PADRAO, res)
-    return res
+    return await c.reusar(
+        FORM_TURMAS if explicito else FORM_TURMAS_PADRAO,
+        abrir=lambda: c.menu("buscaTurmaBean.popularBuscaGeral"),
+        usar=lambda p: c.submit(p, "form", e, botao=("form:buttonBuscar", "Buscar"), remover=_checks(p)),
+        valida=_tem_form_turmas,
+        guardar_em=(FORM_TURMAS, FORM_TURMAS_PADRAO) if padrao else (FORM_TURMAS,),
+    )
 
 
 async def turma(c: SigaaClient, id_turma: int) -> TurmaDetalhe:
