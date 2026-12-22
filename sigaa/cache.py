@@ -35,7 +35,6 @@ import hmac
 import inspect
 import json
 import logging
-import os
 import secrets
 import time
 import typing
@@ -43,6 +42,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
+
+from .config import config
 
 log = logging.getLogger("sigaa_api.cache")
 
@@ -358,18 +359,6 @@ class Singleflight:
 
 
 # ==================================================================== o cache
-def _bool(nome: str, padrao: bool) -> bool:
-    v = os.getenv(nome)
-    return padrao if v is None else v.strip().lower() in ("1", "true", "sim", "yes", "on")
-
-
-def _int(nome: str, padrao: int) -> int:
-    try:
-        return int(os.getenv(nome) or padrao)
-    except ValueError:
-        return padrao
-
-
 #: segredo menor que isso é recusado; menor que o recomendado só gera aviso
 SEGREDO_RECOMENDADO = 32
 
@@ -394,7 +383,7 @@ def _avisar_redis(url: str, com_segredo: bool) -> None:
 
 
 class Cache:
-    """Instância do processo (``cache``). Configurada por variáveis de ambiente:
+    """Instância do processo (``cache``). Configurada por variáveis de ambiente (ver ``sigaa/config.py``):
 
     * ``SIGAA_API_CACHE`` (padrão ``true``) — liga/desliga tudo;
     * ``SIGAA_API_CACHE_URL`` — ``redis://...`` pra compartilhar entre workers (padrão: memória);
@@ -405,9 +394,9 @@ class Cache:
     """
 
     def __init__(self) -> None:
-        self.ligado = _bool("SIGAA_API_CACHE", True)
-        seg = os.getenv("SIGAA_API_CACHE_SEGREDO") or ""
-        minimo = _int("SIGAA_API_CACHE_SEGREDO_MIN", 16)
+        self.ligado = config.CACHE
+        seg = config.CACHE_SEGREDO
+        minimo = config.CACHE_SEGREDO_MIN
         if seg and len(seg) < minimo:
             log.error("SIGAA_API_CACHE_SEGREDO com %d caracteres (mínimo %d): IGNORADO — vale um aleatório por processo", len(seg), minimo)
             seg = ""
@@ -419,9 +408,8 @@ class Cache:
         #: HMAC do aluno → time.time() da última limpeza (logout, DELETE /v1/cache/meu): o que saiu pro
         #: SIGAA ANTES dela não grava depois (ver :meth:`pode_gravar`)
         self._limpo_em: dict[str, float] = {}
-        url = os.getenv("SIGAA_API_CACHE_URL", "").strip()
-        max_b = int(float(os.getenv("SIGAA_API_CACHE_MAX_MB", "256")) * 1024 * 1024)
-        self.backend: Backend = Memoria(max_b)
+        url = config.CACHE_URL
+        self.backend: Backend = Memoria(config.CACHE_MAX_BYTES)
         if url:
             _avisar_redis(url, bool(seg))
             try:

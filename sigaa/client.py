@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -32,6 +31,7 @@ from bs4 import BeautifulSoup
 if TYPE_CHECKING:
     from .pool import PoolSigaa
 
+from .config import config
 from .credencial import Credencial, LoginCallback
 from .errors import (
     AcessoNegado,
@@ -45,9 +45,6 @@ from .errors import (
 
 log = logging.getLogger("sigaa.client")
 
-#: SIGAA alvo. Respeita SIGAA_URL em TODO SigaaClient criado sem base_url (inclusive as sessões
-#: anônimas das rotas públicas) — senão um teste contra o SIGAA simulado vazaria pro SIGAA real.
-BASE_URL = os.getenv("SIGAA_URL", "https://sigaa.ufba.br").rstrip("/")
 URL_PORTAL = "/sigaa/verPortalDiscente.do"
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -371,7 +368,7 @@ class Carga:
     async def __aenter__(self) -> None:
         self.em_voo += 1  # conta também quem está na fila esperando vaga
         try:
-            await asyncio.wait_for(self._sem.acquire(), ESPERA_MAX_S)
+            await asyncio.wait_for(self._sem.acquire(), config.ESPERA_MAX_S)
         except TimeoutError:
             self.em_voo -= 1
             raise SigaaOcupado("A API está no limite de requisições simultâneas ao SIGAA; tente de novo em instantes.") from None
@@ -396,18 +393,6 @@ class Compartilhado:
 
 _SSL: Any = None
 
-#: quanto uma requisição espera por vaga no teto global (``Carga``) antes de desistir com
-#: ``SigaaOcupado`` (503 + Retry-After) — falha em vez de empilhar quando o SIGAA está lento
-ESPERA_MAX_S = float(os.getenv("SIGAA_ESPERA_MAX_S", "20"))
-
-#: teto de bytes de UMA resposta do SIGAA, já DESCOMPRIMIDA, lido em streaming. Sem isso o httpx
-#: carrega o corpo inteiro na memória e descomprime gzip/deflate/brotli SEM limite: um upstream
-#: comprometido/mal-intencionado (ou um MITM) devolveria um corpo gigante ou uma "bomba" de
-#: compressão (poucos KB → vários GB) e derrubaria o processo da API por falta de memória. O teto é
-#: por tipo (HTML × PDF) e a leitura aborta assim que passa, sem materializar o resto.
-MAX_RESP_HTML = int(float(os.getenv("SIGAA_MAX_RESP_HTML_MB", "20")) * 1024 * 1024)
-MAX_RESP_PDF = int(float(os.getenv("SIGAA_MAX_RESP_PDF_MB", "50")) * 1024 * 1024)
-
 
 class RespostaGrandeDemais(SigaaError):
     """O SIGAA devolveu uma resposta acima do teto (``SIGAA_MAX_RESP_*_MB``): recusada sem carregar
@@ -419,7 +404,7 @@ class RespostaGrandeDemais(SigaaError):
 async def _ler_com_teto(r: httpx.Response) -> bytes:
     """Lê o corpo de ``r`` em pedaços (já descomprimido pelo httpx) até o teto do tipo; passou do
     teto → aborta com ``RespostaGrandeDemais`` sem acumular o resto."""
-    teto = MAX_RESP_PDF if "pdf" in r.headers.get("content-type", "").lower() else MAX_RESP_HTML
+    teto = config.MAX_RESP_PDF if "pdf" in r.headers.get("content-type", "").lower() else config.MAX_RESP_HTML
     tam = 0
     pedacos: list[bytes] = []
     async for ch in r.aiter_bytes():
@@ -528,7 +513,7 @@ class SigaaClient:
         ``ao_responder``: chamado com cada ``Page`` recebida (inclusive no login), em ordem e ANTES da
         verificação — vê também a página que vira exceção. Respostas 5xx e falhas de rede não geram Page.
         Um erro dentro dele é registrado no log e não afeta a requisição."""
-        self.base_url = (base_url or os.getenv("SIGAA_URL") or BASE_URL).rstrip("/")
+        self.base_url = (base_url or config.SIGAA_URL).rstrip("/")
         self._http = httpx.AsyncClient(
             base_url=self.base_url,
             headers={"User-Agent": user_agent or USER_AGENT, "Accept-Language": "pt-BR,pt;q=0.9"},

@@ -185,8 +185,9 @@ ao trocar o prédio).
 
 ## Endpoints públicos (`/v1/publico/...` — sem token)
 
-Cada requisição abre um `SigaaClient` **anônimo** novo (`sigaa.services.consultas.cliente_anonimo`):
-0,35 s entre pedidos e no máximo 4 sessões anônimas simultâneas (as demais esperam), pra uma rota
+Cada requisição abre um `SigaaClient` **anônimo** novo (`api.clientes`):
+0,35 s entre pedidos, no máximo 4 sessões anônimas simultâneas (as demais esperam) e dentro do mesmo teto
+global das rotas logadas (`SIGAA_API_MAX_CONCORRENCIA_SIGAA`), pra uma rota
 sem autenticação não virar um martelo no SIGAA. Filtro faltando/inválido → **422**; id inexistente → **404**.
 Listas grandes vêm em `Pagina` (`?pagina=&por_pagina=`). Telas e navegação: [`consultas_publico.md`](consultas_publico.md).
 

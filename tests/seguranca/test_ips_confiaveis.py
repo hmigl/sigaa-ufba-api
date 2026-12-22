@@ -30,7 +30,7 @@ def test_padrao_sem_ip_confiavel():
 
 def test_login_por_ip_pula_ip_confiavel_mas_nao_o_limite_por_usuario(monkeypatch):
     ger = sessions.Gerenciador()
-    ger.limite_login = sessions.LimiteLogin(1)
+    monkeypatch.setattr(config, "MAX_LOGINS_POR_IP", 1)
     monkeypatch.setattr(config, "IPS_CONFIAVEIS", frozenset({"127.0.0.1"}))
     assert ger.limite_login.permitir(sessions.chave_ip("10.0.0.9"))
     assert not ger.limite_login.permitir(sessions.chave_ip("10.0.0.9"))  # IP comum: estoura no 2º

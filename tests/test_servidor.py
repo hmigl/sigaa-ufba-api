@@ -61,12 +61,12 @@ def test_plano_do_clique_igual_ao_inline():
 
 def test_um_contexto_ssl_pra_todos_os_clientes():
     a, b = SigaaClient("https://exemplo"), SigaaClient("https://exemplo")
-    assert C._ssl_ctx() is C._ssl_ctx()
+    assert C.ssl_compartilhado() is C.ssl_compartilhado()
     asyncio.run(a.close()), asyncio.run(b.close())
 
 
 def test_teto_de_conexoes_vira_sigaa_ocupado(monkeypatch):
-    monkeypatch.setattr(C, "ESPERA_MAX_S", 0.05)
+    monkeypatch.setattr(C.config, "ESPERA_MAX_S", 0.05)
 
     async def lento(_req):
         await asyncio.sleep(0.3)

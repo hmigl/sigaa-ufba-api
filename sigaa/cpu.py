@@ -26,16 +26,11 @@ import pickle  # só pra pegar PicklingError; nada vem de fora (o L2 é JSON)  #
 from datetime import date, datetime
 from typing import Any, Callable, TypeVar
 
+from .config import config
+
 log = logging.getLogger("sigaa.cpu")
 
 T = TypeVar("T")
-
-#: um parse que não volta em tanto tempo = pool travado: recria e faz aqui
-PRAZO_S = float(os.getenv("SIGAA_PARSE_PRAZO_S", "30"))
-
-#: abaixo disso (soma dos str/bytes dos argumentos) o parse é tão rápido que ir e voltar
-#: do outro processo custa mais do que parsear aqui
-LIMIAR_BYTES = int(os.getenv("SIGAA_PARSE_LIMIAR_BYTES", "1500"))
 
 _pool: cf.ProcessPoolExecutor | None = None
 _processos = 0
@@ -93,8 +88,7 @@ def iniciar(processos: int | None = None, *, aquecer: bool = True, cancelar: boo
     0 = desligado (parse no event loop, como antes). Devolve o nº de processos."""
     global _pool, _processos
     if processos is None:
-        env = os.getenv("SIGAA_PARSE_PROCESSOS")
-        processos = int(env) if env not in (None, "") else max(1, min(8, nucleos() - 1))
+        processos = config.PARSE_PROCESSOS if config.PARSE_PROCESSOS >= 0 else max(1, min(8, nucleos() - 1))
     parar(cancelar=cancelar)
     if processos <= 0:
         return 0
@@ -143,7 +137,7 @@ def _vale_a_pena(args: tuple, kw: dict) -> bool:
             return False  # soup/Page/objeto qualquer: não manda pro outro processo
         if isinstance(v, (str, bytes)):
             tam += len(v)
-    return tam >= LIMIAR_BYTES
+    return tam >= config.PARSE_LIMIAR_BYTES
 
 
 async def rodar(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
@@ -157,7 +151,7 @@ async def rodar(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
         return fn(*args, **kw)
     loop = asyncio.get_running_loop()
     try:
-        return await asyncio.wait_for(loop.run_in_executor(pool, functools.partial(fn, *args, **kw)), PRAZO_S)
+        return await asyncio.wait_for(loop.run_in_executor(pool, functools.partial(fn, *args, **kw)), config.PARSE_PRAZO_S)
     except (cf.process.BrokenProcessPool, TimeoutError) as e:
         log.warning("pool de parse %s; recriando", "travou" if isinstance(e, TimeoutError) else "quebrou")
         _recriar(pool)

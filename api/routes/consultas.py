@@ -2,7 +2,7 @@
 em ``/v1/calendario`` e ``/v1/consultas/...``) + o SIGAA público sem login (``/v1/publico/...``).
 
 Rotas públicas: cada requisição abre um ``SigaaClient`` ANÔNIMO próprio
-(``sigaa.services.consultas.cliente_anonimo``) e fecha no fim — sem token, sem estado.
+(``api.clientes``) e fecha no fim — sem token, sem estado.
 Quando a mesma informação existe nas duas versões, prefira a pública (não exige login)."""
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from sigaa.services import consultas as S
 from sigaa.services import oferta as SO
 from sigaa.services import consultas_publico as SP
 
+from ..clientes import clientes
 from ..deps import Cliente
 from ..seguranca_http import mensagem_publica
 
@@ -58,7 +59,7 @@ async def _logado(cli: SigaaClient, fluxo: Callable[[SigaaClient], Awaitable[Any
 async def _publico(fluxo: Callable[[SigaaClient], Awaitable[Any]]) -> Any:
     """Roda o fluxo num ``SigaaClient`` ANÔNIMO novo (sem token), fechado no fim."""
     try:
-        async with S.cliente_anonimo() as c:
+        async with clientes.anonimo() as c:
             return await fluxo(c)
     except ValueError as e:
         raise _422(e) from None

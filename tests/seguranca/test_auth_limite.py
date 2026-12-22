@@ -76,7 +76,7 @@ async def test_forca_bruta_por_usuario_bloqueia_mesmo_vinda_de_varios_ips(sigaa_
 async def test_bloqueio_por_usuario_tem_a_mesma_resposta_do_bloqueio_por_ip(monkeypatch):
     """O 429 não revela se o bloqueio foi da conta (sem enumeração de usuário)."""
     monkeypatch.setattr(config, "MAX_FALHAS_POR_USUARIO", 1, raising=False)
-    monkeypatch.setattr(S.gerenciador.limite_login, "maximo", 3)
+    monkeypatch.setattr(config, "MAX_LOGINS_POR_IP", 3)
     async with _cli(ip="10.1.1.1") as c:
         await _login(c, "conta.a", "errada")
         por_usuario = (await _login(c, "conta.a", "x")).json()
@@ -117,7 +117,7 @@ def test_limitador_nao_cresce_sem_limite(monkeypatch):
     """Chaves velhas saem (antes: uma entrada por IP/usuário pra sempre = vazamento de memória/DoS)."""
     agora = [1000.0]
     monkeypatch.setattr(S.time, "time", lambda: agora[0])
-    lim = S.LimiteLogin(5, janela_s=60)
+    lim = S.LimiteLogin(lambda: 5, janela_s=60)
     for i in range(50_000):
         lim.permitir(f"ip-{i}")
         agora[0] += 0.01  # 500 s no total: as primeiras chaves já saíram da janela
@@ -127,7 +127,7 @@ def test_limitador_nao_cresce_sem_limite(monkeypatch):
 def test_limitador_tem_teto_de_chaves(monkeypatch):
     """Mesmo com tudo dentro da janela (rajada de IPs), o dicionário tem teto."""
     monkeypatch.setattr(S.time, "time", lambda: 1000.0)
-    lim = S.LimiteLogin(5, janela_s=600)
+    lim = S.LimiteLogin(lambda: 5, janela_s=600)
     for i in range(S.LimiteLogin.MAX_CHAVES + 5000):
         lim.permitir(f"ip-{i}")
     assert len(lim._eventos) <= S.LimiteLogin.MAX_CHAVES
@@ -145,7 +145,7 @@ def test_ipv6_conta_por_bloco_64():
 @pytest.mark.asyncio
 async def test_xff_forjado_nao_muda_a_chave_do_limite_por_ip(monkeypatch):
     """Cliente direto (não é proxy confiável) mandando X-Forwarded-For: o uvicorn ignora e a chave é o IP real."""
-    monkeypatch.setattr(S.gerenciador.limite_login, "maximo", 3)
+    monkeypatch.setattr(config, "MAX_LOGINS_POR_IP", 3)
     a = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")  # o que o uvicorn faz com --proxy-headers
     async with _cli(a, ip="198.51.100.7") as c:
         for i in range(3):
@@ -157,7 +157,7 @@ async def test_xff_forjado_nao_muda_a_chave_do_limite_por_ip(monkeypatch):
 @pytest.mark.asyncio
 async def test_xff_atras_de_proxy_confiavel_usa_o_cliente_real(monkeypatch):
     """Atrás do proxy confiável, a chave é o 1º IP NÃO confiável da direita: o cliente não forja prefixando XFF."""
-    monkeypatch.setattr(S.gerenciador.limite_login, "maximo", 2)
+    monkeypatch.setattr(config, "MAX_LOGINS_POR_IP", 2)
     a = ProxyHeadersMiddleware(app, trusted_hosts="10.0.0.2")
     async with _cli(a, ip="10.0.0.2") as c:
         # o proxy acrescenta o IP real (198.51.100.7) no fim; o resto foi o atacante que mandou
@@ -172,7 +172,7 @@ async def test_xff_atras_de_proxy_confiavel_usa_o_cliente_real(monkeypatch):
 @pytest.mark.asyncio
 async def test_documenta_que_forwarded_allow_ips_asterisco_deixa_forjar(monkeypatch):
     """FORWARDED_ALLOW_IPS='*' com a API exposta direto = o cliente escolhe o próprio IP. NÃO use (ver docs)."""
-    monkeypatch.setattr(S.gerenciador.limite_login, "maximo", 1)
+    monkeypatch.setattr(config, "MAX_LOGINS_POR_IP", 1)
     a = ProxyHeadersMiddleware(app, trusted_hosts="*")
     async with _cli(a, ip="198.51.100.7") as c:
         for i in range(3):

@@ -17,16 +17,13 @@ Telas (passo a passo completo em ``docs/mapeamento/consultas.md``):
 * (Salas livres — módulo Gerenciamento de Salas — ficam na frente *portal*: ``/v1/salas-livres``.)
 
 Nenhum serviço guarda estado entre chamadas; o único estado é o do próprio ``SigaaClient`` (a consulta de
-turmas reaproveita o form da página de resultados anterior da sessão, com ``reusar_views``). Filtro inválido/faltando → ``ValueError`` (a rota devolve 422). Para as rotas SEM login (SIGAA público) use
-:func:`cliente_anonimo`.
+turmas reaproveita o form da página de resultados anterior da sessão, com ``reusar_views``). Filtro inválido/faltando → ``ValueError`` (a rota devolve 422).
+O SIGAA público, sem login, fica em ``consultas_publico.py``.
 """
 
 from __future__ import annotations
 
-import asyncio
 import re
-from contextlib import asynccontextmanager
-from typing import AsyncIterator
 
 from sigaa.client import Page, SigaaClient, eh_portal
 from sigaa.errors import NaoEncontrado, NavegacaoInvalida
@@ -50,27 +47,6 @@ from sigaa.parsers import consultas as P
 from ..cpu import rodar
 
 # --------------------------------------------------------------- utilidades
-
-
-#: no máximo N sessões anônimas navegando ao mesmo tempo (as rotas públicas não têm token:
-#: sem isso, um cliente qualquer poderia martelar o SIGAA abrindo sessões em paralelo)
-MAX_ANONIMOS = 4
-_anonimos = asyncio.Semaphore(MAX_ANONIMOS)
-
-
-@asynccontextmanager
-async def cliente_anonimo() -> AsyncIterator[SigaaClient]:
-    """Um ``SigaaClient`` SEM login, criado por requisição e fechado no fim (rotas /v1/publico).
-
-    Cada requisição pública abre a sua própria sessão anônima: o JSF do SIGAA guarda o estado
-    da tela no servidor, então duas requisições não podem dividir a mesma sessão. Intervalo de
-    0,35 s entre pedidos e no máximo ``MAX_ANONIMOS`` sessões simultâneas (as demais esperam)."""
-    async with _anonimos:
-        c = SigaaClient(min_interval=0.35)
-        try:
-            yield c
-        finally:
-            await c.close()
 
 
 def _botao(page: Page, form_id: str, valor: str) -> tuple[str, str]:

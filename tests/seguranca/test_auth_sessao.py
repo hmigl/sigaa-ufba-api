@@ -210,7 +210,7 @@ async def test_logout_basic_encerra_a_sessao_de_verdade(monkeypatch, sigaa_falso
 @pytest.mark.asyncio
 async def test_basic_reaproveitado_nao_gasta_o_limite_de_login(monkeypatch, sigaa_falso):
     monkeypatch.setattr(config, "PERMITIR_BASIC", True)
-    monkeypatch.setattr(S.gerenciador.limite_login, "maximo", 3)
+    monkeypatch.setattr(config, "MAX_LOGINS_POR_IP", 3)
     async with _cli() as c:
         for _ in range(10):
             r = await c.get("/v1/auth/sessao", headers=_basic("fulano", "x"))

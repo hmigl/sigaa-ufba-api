@@ -31,7 +31,6 @@ import asyncio
 import base64
 import json
 import logging
-import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -44,6 +43,7 @@ from fastapi import APIRouter
 from sigaa.pool import prioridade_baixa
 from sigaa.cache import Entrada, cache
 
+from .config import config
 from .deps import SessaoAtual
 
 log = logging.getLogger("sigaa_api.cache")
@@ -227,14 +227,14 @@ class CacheHTTP:
         self.ultimo_fim: dict[str, float] = {}  # aluno sendo aquecido → monotonic() do fim da última requisição dele
         self._tarefas: set[asyncio.Task] = set()
         self._passo: dict[str, tuple[str, asyncio.Task]] = {}  # aluno → (chave, tarefa) do passo de aquecimento em curso
-        self.preaquecer = os.getenv("SIGAA_API_PREAQUECER", "true").strip().lower() in _VERDADE - {""}
-        self.rotas_preaquecer = [r.strip() for r in os.getenv("SIGAA_API_PREAQUECER_ROTAS", ",".join(ROTAS_PREAQUECER)).split(",") if r.strip()]
-        self.espera_preaquecer = float(os.getenv("SIGAA_API_PREAQUECER_ESPERA", "0.4"))
+        self.preaquecer = config.PREAQUECER
+        self.rotas_preaquecer = list(config.PREAQUECER_ROTAS)
+        self.espera_preaquecer = config.PREAQUECER_ESPERA
         #: o aquecimento só usa a sessão depois de o aluno ficar esse tempo sem requisição (s)
-        self.silencio_preaquecer = float(os.getenv("SIGAA_API_PREAQUECER_SILENCIO", "0.3"))
+        self.silencio_preaquecer = config.PREAQUECER_SILENCIO
         #: ``?fresco=true``/``no-cache`` por aluno (ou IP, no público) por minuto; passou, o pedido segue como um
         #: pedido normal (servido do cache). Sem isso um laço de ``?fresco=true`` martelava o SIGAA. 0 = sem teto
-        self.max_fresco = int(float(os.getenv("SIGAA_API_MAX_FRESCO_POR_MIN", "20") or 0))
+        self.max_fresco = config.MAX_FRESCO_POR_MIN
         self._fresco: dict[str, list[float]] = {}
 
     def _fresco_permitido(self, quem: str) -> bool:
@@ -534,19 +534,6 @@ class CacheHTTP:
     async def fechar(self) -> None:
         for t in list(self._tarefas):
             t.cancel()
-
-
-#: o que o app costuma pedir logo depois do login (na ordem)
-ROTAS_PREAQUECER = [
-    "/v1/portal",
-    "/v1/me",
-    "/v1/turmas",
-    "/v1/grade-horaria",
-    "/v1/historico",
-    "/v1/indices",
-    "/v1/integralizacao",
-    "/v1/matricula",
-]
 
 
 # ----------------------------------------------------------------------- rotas

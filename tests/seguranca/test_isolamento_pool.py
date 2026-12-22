@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from api import sessions as S
+from api.clientes import Clientes
 from api.config import config
 from sigaa.client import SigaaClient
 from sigaa.pool import PoolSigaa, em_prioridade_baixa, prioridade_baixa
@@ -57,12 +57,12 @@ def test_sessoes_e_memo_de_um_aluno_nunca_vao_pro_pool_do_outro():
     asyncio.run(main())
 
 
-def test_cada_cliente_novo_do_gerenciador_tem_o_seu_estado(monkeypatch):
+def test_cada_cliente_novo_da_fabrica_tem_o_seu_estado(monkeypatch):
     monkeypatch.setattr(config, "SIGAA_URL", "http://127.0.0.1:9")
 
     async def main():
-        g = S.Gerenciador()
-        a, b = g._novo_cliente(), g._novo_cliente()
+        fabrica = Clientes()
+        a, b = fabrica.logado(), fabrica.logado()
         try:
             assert a.compartilhado is not b.compartilhado
         finally:

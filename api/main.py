@@ -22,12 +22,13 @@ from fastapi.responses import JSONResponse
 from sigaa import cpu
 from sigaa import errors as E
 from sigaa import __version__
-from sigaa.client import _ssl_ctx
+from sigaa.client import ssl_compartilhado
 
 from sigaa import cache as sigaa_cache
 
 from . import cache as cache_http
 from . import log_seguro
+from .clientes import clientes
 from .config import config
 from .seguranca_http import SegurancaHTTP, limitar, mensagem_publica
 from .sessions import gerenciador
@@ -66,7 +67,7 @@ ROTAS = ["auth", "portal", "midia", "turma_virtual", "academico", "planejamento"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # parse de HTML/PDF fora do event loop, nos outros núcleos (ver sigaa/cpu.py e docs/servidor.md)
-    await asyncio.to_thread(cpu.iniciar, config.PARSE_PROCESSOS)
+    await asyncio.to_thread(cpu.iniciar)
     # GC: o que já está carregado (módulos, rotas, modelos) vai pra geração "permanente" e não é
     # mais varrido; e a geração 0 roda bem menos vezes — as varreduras completas com centenas de
     # sessões em memória chegavam a 100–200 ms com o servidor inteiro parado.
@@ -76,6 +77,7 @@ async def lifespan(app: FastAPI):
     gerenciador.iniciar()
     yield
     await gerenciador.parar()
+    await clientes.fechar()
     await sigaa_cache.cache.backend.fechar()
     await asyncio.to_thread(cpu.parar, esperar=True)
 
@@ -222,7 +224,7 @@ async def erro_validacao(_: Request, exc: RequestValidationError):
 async def _sondar_sigaa() -> tuple[bool, int | None]:
     """Um GET no SIGAA pra ver se ele responde. Isolado pra poder ser cacheado/testado."""
     try:
-        async with httpx.AsyncClient(timeout=10, verify=_ssl_ctx()) as h:
+        async with httpx.AsyncClient(timeout=10, verify=ssl_compartilhado()) as h:
             r = await h.get(config.SIGAA_URL + "/sigaa/verTelaLogin.do")
             return r.status_code == 200, int(r.elapsed.total_seconds() * 1000)
     except httpx.HTTPError:
@@ -269,13 +271,8 @@ def _corpo_status(sigaa_ok: bool, ms: int | None) -> dict:
     det = config.STATUS_DETALHADO
     return {"api": "ok", "versao": __version__, "sigaa": {"url": config.SIGAA_URL, "no_ar": sigaa_ok, "latencia_ms": ms},
             "sessoes_ativas": gerenciador.total if det else None,
-            "servidor": {"processos_de_parse": cpu.ativo() if det else None, "conexoes_sigaa_em_uso": _em_voo() if det else None,
+            "servidor": {"processos_de_parse": cpu.ativo() if det else None, "conexoes_sigaa_em_uso": clientes.carga.em_voo if det else None,
                          "conexoes_sigaa_max": config.MAX_CONCORRENCIA_SIGAA if det else None}}
-
-
-def _em_voo() -> int:
-    lim = getattr(gerenciador, "_limite", None)  # o Carga (teto global) nasce com a 1ª sessão
-    return lim.em_voo if lim is not None else 0
 
 
 @app.get("/", include_in_schema=False)

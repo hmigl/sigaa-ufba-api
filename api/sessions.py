@@ -40,15 +40,17 @@ import resource
 import secrets
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 from cryptography.fernet import Fernet
 
 from sigaa import cache as sigaa_cache
-from sigaa.client import Carga, SigaaClient, transporte
+from sigaa.client import SigaaClient
 from sigaa.credencial import Credencial
 from sigaa.errors import CredenciaisInvalidas
 from sigaa.pool import PoolSigaa
 
+from .clientes import Clientes, clientes
 from .config import config
 
 log = logging.getLogger("sigaa_api.sessoes")
@@ -127,11 +129,11 @@ class Sessao:
 
 class LimiteLogin:
     """Janela deslizante por chave (IP ou usuário), com memória limitada: chaves que saíram da janela
-    são varridas de tempos em tempos e o dicionário tem teto (``MAX_CHAVES``)."""
+    são varridas de tempos em tempos e o dicionário tem teto (``MAX_CHAVES``). ``maximo`` é lido a cada uso; 0 = sem limite."""
 
     MAX_CHAVES = 100_000
 
-    def __init__(self, maximo: int, janela_s: float = 600) -> None:
+    def __init__(self, maximo: Callable[[], int], janela_s: float = 600) -> None:
         self.maximo, self.janela = maximo, janela_s
         self._eventos: dict[str, list[float]] = {}
         self._varrido_em = 0.0
@@ -152,7 +154,8 @@ class LimiteLogin:
                 del self._eventos[k]
 
     def bloqueado(self, chave: str) -> bool:
-        return self.maximo > 0 and len(self._recentes(chave, time.time())) >= self.maximo
+        maximo = self.maximo()
+        return maximo > 0 and len(self._recentes(chave, time.time())) >= maximo
 
     def registrar(self, chave: str) -> None:
         agora = time.time()
@@ -177,36 +180,17 @@ class MuitasTentativas(Exception):
 
 
 class Gerenciador:
-    def __init__(self) -> None:
+    def __init__(self, fabrica: Clientes = clientes) -> None:
+        self._clientes = fabrica
         self._sessoes: dict[str, Sessao] = {}
         self._fernet = Fernet(Fernet.generate_key())
         self._basic_lock = asyncio.Lock()
-        self.limite_login = LimiteLogin(config.MAX_LOGINS_POR_IP)
-        #: falhas de login por usuário (HMAC do login) — o limite lê config.MAX_FALHAS_POR_USUARIO a cada uso
-        self.limite_usuario = LimiteLogin(config.MAX_FALHAS_POR_USUARIO, config.JANELA_FALHAS_USUARIO_MIN * 60)
+        self.limite_login = LimiteLogin(lambda: config.MAX_LOGINS_POR_IP)
+        #: falhas de login por usuário (HMAC do login)
+        self.limite_usuario = LimiteLogin(lambda: config.MAX_FALHAS_POR_USUARIO, config.JANELA_FALHAS_USUARIO_MIN * 60)
         self._fechando: set[asyncio.Task] = set()
         self._tarefa: asyncio.Task | None = None
-        self._limite: Carga | None = None
         self._aquecendo: set[asyncio.Task] = set()
-        self._transporte_unico = None  # só com TRANSPORTE_COMPARTILHADO (pra comparação; ver config)
-
-    def _novo_cliente(self, credencial: Credencial | None = None) -> SigaaClient:
-        if self._limite is None:
-            self._limite = Carga(config.MAX_CONCORRENCIA_SIGAA)
-        if config.TRANSPORTE_COMPARTILHADO and self._transporte_unico is None:
-            n = max(config.MAX_CONCORRENCIA_SIGAA * 2, 64)
-            self._transporte_unico = transporte(http2=config.HTTP2, max_conexoes=n, keepalive=n)
-        return SigaaClient(
-            config.SIGAA_URL,
-            transport=self._transporte_unico,
-            credenciais=credencial,
-            min_interval=config.MIN_INTERVALO,
-            folga=config.MIN_FOLGA,
-            http2=config.HTTP2,
-            conexoes=config.CONEXOES_POR_SESSAO,
-            limite=self._limite,
-            reusar_views=config.REUSAR_VIEWS,
-        )
 
     def _cifrar(self, usuario: str, senha: str) -> Credencial:
         """A credencial guardada só cifrada; cada relogin decifra na hora."""
@@ -234,7 +218,7 @@ class Gerenciador:
         aquecer = max(1, min(config.POOL_AQUECER, config.POOL_MAX))
         # Sem ``lembrar``, a senha (cifrada) só vive até o aquecimento abrir as sessões extras do pool.
         cred = self._cifrar(usuario, senha) if lembrar or aquecer > 1 else Credencial()
-        cli = self._novo_cliente(cred)
+        cli = self._clientes.logado(cred)
         try:
             await cli.login(usuario, senha)
         except Exception:
@@ -242,7 +226,7 @@ class Gerenciador:
             raise
         pool = PoolSigaa(
             cli,
-            self._novo_cliente,
+            self._clientes.logado,
             maximo=config.POOL_MAX,
             tarefas_por_sessao=config.POOL_TAREFAS_POR_SESSAO,
             pressao_max=config.POOL_PRESSAO_MAX,
@@ -292,7 +276,6 @@ class Gerenciador:
     def confirmacao_bloqueada(self, sess: Sessao) -> bool:
         """A conta já estourou as falhas de senha (login + confirmações) na janela? Consulte DENTRO da trava
         da ação, logo antes de enviar ao SIGAA — fora dela, N pedidos em paralelo passam juntos."""
-        self.limite_usuario.maximo = config.MAX_FALHAS_POR_USUARIO
         return bool(sess.chave_falhas) and self.limite_usuario.bloqueado(sess.chave_falhas)
 
     def falha_confirmacao(self, sess: Sessao) -> None:
@@ -314,7 +297,6 @@ class Gerenciador:
         if ip not in config.IPS_CONFIAVEIS and not self.limite_login.permitir(chave_ip(ip)):
             raise MuitasTentativas
         cu = chave_usuario(usuario)
-        self.limite_usuario.maximo = config.MAX_FALHAS_POR_USUARIO
         if self.limite_usuario.bloqueado(cu):
             raise MuitasTentativas
         try:
@@ -413,9 +395,6 @@ class Gerenciador:
             self._tarefa = None
         for k in list(self._sessoes):
             await self.encerrar_por_chave(k)
-        if self._transporte_unico is not None:
-            await self._transporte_unico.aclose()
-            self._transporte_unico = None
 
     async def _keepalive(self) -> None:
         while True:

@@ -12,7 +12,8 @@ import gzip
 import httpx
 import pytest
 
-from sigaa.client import MAX_RESP_HTML, RespostaGrandeDemais, SigaaClient
+from sigaa.client import RespostaGrandeDemais, SigaaClient
+from sigaa.config import config
 
 
 def _transporte(corpo: bytes, headers: dict[str, str] | None = None) -> httpx.MockTransport:
@@ -36,7 +37,7 @@ async def test_resposta_normal_passa():
 @pytest.mark.asyncio
 async def test_resposta_gigante_e_recusada():
     # 2 MB acima do teto de HTML, servido sem compressão: a leitura aborta sem materializar o resto
-    corpo = b"A" * (MAX_RESP_HTML + 2 * 1024 * 1024)
+    corpo = b"A" * (config.MAX_RESP_HTML + 2 * 1024 * 1024)
     c = SigaaClient("http://sigaa.test", transport=_transporte(corpo), min_interval=0, folga=0)
     try:
         with pytest.raises(RespostaGrandeDemais):

@@ -99,11 +99,12 @@ IDs que existem nas fixtures: turma virtual `393420` (e as de `/v1/turmas-virtua
 
 ## Segurança (por que `_lancador.py`)
 
-`sigaa/services/consultas.py::cliente_anonimo()` cria `SigaaClient()` **sem `base_url`** → as rotas
-`/v1/publico/*` iriam no SIGAA **real** mesmo com `SIGAA_URL` apontado pro mock. O lançador troca o
+Em worktrees antigos, as rotas `/v1/publico/*` criavam `SigaaClient()` **sem `base_url`** e iriam no SIGAA
+**real** mesmo com `SIGAA_URL` apontado pro mock (hoje saem de `api/clientes.py`, com a URL e o teto global da
+API). O lançador mede qualquer worktree, então continua se precavendo: troca o
 padrão do construtor antes de importar a API e põe `HTTPS_PROXY` num buraco negro (127.0.0.1:9): se
 algo ainda tentar `https://sigaa.ufba.br`, falha na hora. **Não rode carga com `uvicorn api.main:app`
-direto.** (Correção definitiva sugerida no código: `cliente_anonimo` usar `config.SIGAA_URL`.)
+direto.**
 
 ## Limitações conhecidas
 

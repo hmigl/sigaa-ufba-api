@@ -250,6 +250,9 @@ async with SigaaClient() as sigaa:
             print(c.codigo, c.nome, [t.horario_codigo for t in c.turmas])
 ```
 
+As variáveis `SIGAA_URL`, `SIGAA_ESPERA_MAX_S`, `SIGAA_MAX_RESP_*` e `SIGAA_PARSE_*` também valem pra biblioteca. Elas são
+lidas uma vez, no `import sigaa`; pra trocar o endereço depois disso, use `SigaaClient(base_url=...)`.
+
 Exemplos prontos em [`examples/`](../examples): Python, shell e JavaScript.
 
 ## 🧯 Erros
