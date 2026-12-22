@@ -16,7 +16,8 @@ Telas (passo a passo completo em ``docs/mapeamento/consultas.md``):
 * Unidades acadêmicas ......... menu ``unidade.popularBuscaGeral`` → form ``formBuscaUnidade``.
 * (Salas livres — módulo Gerenciamento de Salas — ficam na frente *portal*: ``/v1/salas-livres``.)
 
-Nenhum serviço guarda estado entre chamadas. Filtro inválido/faltando → ``ValueError`` (a rota devolve 422). Para as rotas SEM login (SIGAA público) use
+Nenhum serviço guarda estado entre chamadas; o único estado é o do próprio ``SigaaClient`` (a consulta de
+turmas reaproveita o form da página de resultados anterior da sessão, com ``reusar_views``). Filtro inválido/faltando → ``ValueError`` (a rota devolve 422). Para as rotas SEM login (SIGAA público) use
 :func:`cliente_anonimo`.
 """
 
@@ -28,7 +29,7 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator
 from urllib.parse import urlencode, urljoin
 
-from sigaa.client import Page, SigaaClient, form_fields
+from sigaa.client import Page, SigaaClient, eh_portal, form_fields
 from sigaa.errors import NaoEncontrado, NavegacaoInvalida
 from sigaa.models.consultas import (
     Calendario,
@@ -396,7 +397,6 @@ async def buscar_turmas(
     """'Consulta de turmas'. Sem ano/período, o SIGAA usa o período atual (pré-preenchido)."""
     if not any([codigo, nome, unidade, docente, curso, codigo_turma, local, horario]):
         raise ValueError("Informe pelo menos um filtro além de ano/período (codigo, nome, unidade, docente, curso...).")
-    page = await c.menu("buscaTurmaBean.popularBuscaGeral")
     e: dict[str, str] = {"form:checkAnoPeriodo": "on"}
     if ano:
         e["form:inputAno"] = str(ano)
@@ -421,8 +421,55 @@ async def buscar_turmas(
         if valor not in (None, ""):
             e[check] = "on"
             e[campo] = str(valor).strip().upper() if campo == "form:inputCodDisciplina" else str(valor).strip()
-    res = await _submit(c, page, "form", e, botao=("form:buttonBuscar", "Buscar"))
+    res = await _buscar_turmas_reusando(c, e)
     return await rodar(P.parse_busca_turmas, res.content)
+
+
+#: chaves (no cliente) da última página com o form da consulta de turmas. A página de resultados volta
+#: com o ano/período da busca anterior: só a de uma busca SEM ano/período explícitos ainda traz o período
+#: atual que o SIGAA pré-preenche (``_PADRAO``); a outra só serve a quem informa ano E período.
+FORM_TURMAS = "consultas:busca_turma"
+FORM_TURMAS_PADRAO = "consultas:busca_turma:periodo_atual"
+
+
+def _checks(page: Page) -> tuple[str, ...]:
+    """Checkboxes de filtro do form de turmas: a página de resultados volta com os da busca anterior
+    marcados, e o navegador os mandaria de novo. Saem todos; ``e`` marca só os desta busca."""
+    form = page.form("form")
+    return tuple(i["name"] for i in form.find_all("input", type="checkbox") if i.get("name", "").startswith("form:check")) if form else ()
+
+
+def _tem_form_turmas(page: Page) -> bool:
+    form = page.form("form")
+    return not eh_portal(page) and form is not None and form.find("input", attrs={"name": "form:buttonBuscar"}) is not None
+
+
+async def _buscar_turmas_reusando(c: SigaaClient, e: dict[str, str]) -> Page:
+    """Submete a busca do form da consulta ANTERIOR desta sessão (a página de resultados re-renderiza o
+    form; medido no SIGAA real: poupa 1,3–2,4 s de abrir o form pelo menu). Se o SIGAA recusar o
+    ViewState reaproveitado, abre o form pelo menu e repete UMA vez, como ``menu()``."""
+    botao = ("form:buttonBuscar", "Buscar")
+    explicito = "form:inputAno" in e and "form:inputPeriodo" in e
+    padrao = "form:inputAno" not in e and "form:inputPeriodo" not in e
+    chave = FORM_TURMAS if explicito else FORM_TURMAS_PADRAO
+    res = None
+    page = c.usar_pagina_guardada(chave)
+    if page is not None:
+        try:
+            res = await _submit(c, page, "form", e, botao=botao, remover=_checks(page))
+        except NavegacaoInvalida:
+            res = None
+        if res is None or not _tem_form_turmas(res):
+            c.descartar_pagina(chave)
+            res = None
+    if res is None:
+        page = await c.menu("buscaTurmaBean.popularBuscaGeral")
+        res = await _submit(c, page, "form", e, botao=botao, remover=_checks(page))
+    if _tem_form_turmas(res):
+        c.guardar_pagina(FORM_TURMAS, res)
+        if padrao:
+            c.guardar_pagina(FORM_TURMAS_PADRAO, res)
+    return res
 
 
 async def turma(c: SigaaClient, id_turma: int) -> TurmaDetalhe:

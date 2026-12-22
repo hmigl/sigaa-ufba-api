@@ -757,16 +757,31 @@ class SigaaClient:
         clique e devolve o portal. Por isso a conta é conservadora: só reaproveita se houve menos de
         ``reusar_views`` requisições nesta sessão desde o último uso da página (toda requisição conta
         como view, até as que não são JSF, e cada redirect conta mais uma)."""
-        hit = self._paginas.get(path) if reusar and self.reusar_views > 0 else None
-        if hit and self.navegacoes - hit[0] < self.reusar_views and time.monotonic() - hit[1] < 600:
-            # quem pede a página vai usá-la já (clique): usar uma view a torna a MAIS RECENTE do
-            # servidor de novo (medido: 25 reusos seguidos da mesma view funcionam), então a contagem
-            # recomeça a partir desse clique.
-            self._paginas[path] = (self.navegacoes + 1, hit[1], hit[2])
-            return hit[2]
+        hit = self.usar_pagina_guardada(path) if reusar else None
+        if hit is not None:
+            return hit
         page = await self.get(path)
-        self._paginas[path] = (self.navegacoes, time.monotonic(), page)
+        self.guardar_pagina(path, page)
         return page
+
+    def guardar_pagina(self, chave: str, page: Page) -> None:
+        """Guarda uma página (GET ou resultado de POST) cujo form pode ser submetido de novo depois."""
+        self._paginas[chave] = (self.navegacoes, time.monotonic(), page)
+
+    def usar_pagina_guardada(self, chave: str) -> Page | None:
+        """A página guardada em ``chave`` se o ViewState dela ainda deve valer (mesma conta de :meth:`pagina`);
+        senão None. Quem pede vai usá-la já (clique), então a conta da janela recomeça daqui."""
+        hit = self._paginas.get(chave) if self.reusar_views > 0 else None
+        if hit and self.navegacoes - hit[0] < self.reusar_views and time.monotonic() - hit[1] < 600:
+            # usar uma view a torna a MAIS RECENTE do servidor de novo (medido: 25 reusos seguidos da
+            # mesma view funcionam), então a contagem recomeça a partir desse clique.
+            self._paginas[chave] = (self.navegacoes + 1, hit[1], hit[2])
+            return hit[2]
+        return None
+
+    def descartar_pagina(self, chave: str) -> None:
+        """Esquece a página guardada em ``chave`` (o SIGAA recusou o ViewState dela)."""
+        self._paginas.pop(chave, None)
 
     def esquecer_paginas(self) -> None:
         self._paginas.clear()
