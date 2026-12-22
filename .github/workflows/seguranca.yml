@@ -48,9 +48,12 @@ jobs:
         run: /tmp/ferr/bin/bandit -r api sigaa -q
 
       - name: pip-audit (CVEs nas dependências travadas)
+        # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940): pillow <= 13.0.0, crash no ImageMath. Sem versão corrigida
+        # ainda; o pillow só vem pelo pdfplumber e nem ele nem o nosso código usam ImageMath.
+        # REMOVER o --ignore-vuln assim que sair um pillow corrigido (e atualizar os locks).
         run: |
-          /tmp/ferr/bin/pip-audit -r requirements.lock --require-hashes --disable-pip --strict
-          /tmp/ferr/bin/pip-audit -r requirements-dev.lock --require-hashes --disable-pip --strict
+          /tmp/ferr/bin/pip-audit -r requirements.lock --require-hashes --disable-pip --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
+          /tmp/ferr/bin/pip-audit -r requirements-dev.lock --require-hashes --disable-pip --strict --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
       - name: gitleaks (histórico inteiro + árvore)
         run: |
